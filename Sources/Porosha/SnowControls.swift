@@ -29,34 +29,24 @@ final class SnowSettings: ObservableObject {
 
 struct SnowControls: View {
     @ObservedObject var settings: SnowSettings
-    let makeBall: () -> Void
-    let makeSnowman: () -> Void
     let clear: () -> Void
     let quit: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 10) {
-                    creationButton("Скатать снежок", isSnowman: false, action: makeBall)
-                    creationButton("Слепить снеговика", isSnowman: true, action: makeSnowman)
+            Group {
+                if settings.fullScreen {
+                    Text("Снег скрыт в полноэкранном режиме. Вернись на рабочий стол, чтобы слепить снежок или снеговика.")
+                } else {
+                    Text("Нажми на сугроб и потяни вдоль него, чтобы скатать снежок. Поставь три снежка друг на друга, и получится снеговик.")
                 }
-                .disabled(settings.paused || settings.fullScreen)
-                Group {
-                    if settings.fullScreen {
-                        Text("Снег скрыт в полноэкранном режиме. Вернись на рабочий стол, чтобы слепить снежок или снеговика.")
-                    } else {
-                        Text("Зажми **⌥** и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
-                            .accessibilityLabel("Зажми Option и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
-                            .help("Дождись пунктирного кружка под указателем и начни тянуть.")
-                    }
-                }
-                .font(.callout)
-                .lineSpacing(2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             }
+            .font(.callout)
+            .lineSpacing(2)
+            .foregroundStyle(.primary.opacity(0.68))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 17)
             .padding(.vertical, 14)
             Divider()
@@ -117,7 +107,7 @@ struct SnowControls: View {
         ZStack(alignment: .leading) {
             WinterScene()
                 .overlay(alignment: .bottomLeading) {
-                    SnowMiniature(snowman: true)
+                    SnowMiniature()
                         .frame(width: 58, height: 58)
                         .padding(.leading, 154)
                         .padding(.bottom, 5)
@@ -151,22 +141,6 @@ struct SnowControls: View {
         .clipped()
     }
 
-    private func creationButton(_ title: String, isSnowman: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                SnowMiniature(snowman: isSnowman)
-                    .frame(width: 40, height: 40)
-                    .accessibilityHidden(true)
-                Text(title).font(.system(size: 12, weight: .semibold))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SnowButtonStyle())
-    }
-
     private var intensityPicker: some View {
         HStack(spacing: 1) {
             ForEach(Snowfall.allCases.filter { $0 != .off }, id: \.rawValue) { snow in
@@ -193,19 +167,6 @@ struct SnowControls: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Сила снегопада")
-    }
-}
-
-private struct SnowButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.colorScheme) private var scheme
-    func makeBody(configuration: Configuration) -> some View {
-        let sky = Color(red: 0.25, green: 0.65, blue: 0.95)
-        let base = scheme == .dark ? 0.16 : 0.11
-        configuration.label
-            .background(sky.opacity(configuration.isPressed ? 0.32 : base), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(sky.opacity(0.24)))
-            .opacity(enabled ? 1 : 0.48)
     }
 }
 
@@ -242,16 +203,14 @@ private struct SnowSwitchStyle: ToggleStyle {
 }
 
 private struct SnowMiniature: View {
-    let snowman: Bool
     private static let figure = SculptureArt.render(radii: [21, 16, 12], variant: 0, scale: 2).image
-    private static let ball = SculptureArt.render(radii: [19], variant: 0, scale: 2).image
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Ellipse()
                 .fill(Color(red: 0.05, green: 0.19, blue: 0.35).opacity(0.18))
-                .frame(width: snowman ? 25 : 32, height: 5)
-            Image(decorative: snowman ? Self.figure : Self.ball, scale: 2)
+                .frame(width: 25, height: 5)
+            Image(decorative: Self.figure, scale: 2)
                 .resizable()
                 .interpolation(.high)
                 .scaledToFit()

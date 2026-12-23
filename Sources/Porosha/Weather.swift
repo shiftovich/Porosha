@@ -119,11 +119,12 @@ final class SnowSimulation {
                 bed = SnowLayer(entry.id, at: position, span: span, depth: limit, dock: entry.isDock)
                 if initial {
                     for i in 0..<bed.count {
-                        bed.set(i, 1.85 + 0.7 * sin(Float(i)*0.21) + breeze.between(0,0.5))
+                        bed.set(i, 6.1 + 1.15 * sin(Float(i)*0.12) + breeze.between(0,0.55))
                     }
                     bed.refreshTop()
                 }
             }
+            bed.windowTop = Float(rect.maxY)
             bed.mask(entry.blockers, screenWidth: width)
             updated[entry.id] = bed
             next.append(bed)
@@ -242,8 +243,8 @@ final class SnowSimulation {
         return false
     }
 
-    // The pointer entrains nearby flakes and combs a narrow furrow through
-    // drifts. While rolling, the workshop alone is allowed to remove snow.
+    // The pointer stirs airborne flakes. Settled snow stays intact until the
+    // user deliberately rolls a ball or moves the supporting window.
     private func stir(_ point: XY, dt: Float) -> XY {
         defer { cursorLast = point }
         guard let last = cursorLast, !shaping, !reduceMotion else { return .zero }
@@ -251,22 +252,6 @@ final class SnowSimulation {
         let distance = simd_length(shift)
         if distance < 0.35 || distance > 160 { return .zero }
         let speed = shift / max(dt, 0.008)
-        let force = min(1, distance / 15)
-        for bed in snowBeds where point.y > bed.origin.y-3 && point.y < bed.origin.y+bed.top+6 {
-            let lo = bed.clampedIndex(at: point.x - 8)
-            let hi = bed.clampedIndex(at: point.x + 8)
-            var changed = false
-            for i in lo...hi where bed.visible[i] && abs(bed.centerX(i)-point.x) < 8 {
-                let h = bed.heights[i]
-                let cut = min(h*0.56, max(0,bed.surface(i) - point.y + 3)) * force
-                if cut < 0.18 { continue }
-                bed.set(i,h-cut)
-                changed = true
-                let v = XY(min(150,max(-150,speed.x*0.2)) + breeze.between(-28,28), breeze.between(20,105))
-                puff(XY(bed.centerX(i),bed.surface(i)+1), v, cut * bed.columnWidth)
-            }
-            if changed { bed.refreshTop() }
-        }
         return simd_clamp(speed, XY(repeating:-700), XY(repeating:700))
     }
 

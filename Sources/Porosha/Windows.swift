@@ -130,10 +130,10 @@ final class Display {
         }
     }
 
-    func draw(_ dt: Double, settings: SnowSettings, mouse: CGPoint, lowPower: Bool, calm: Bool) {
+    func draw(_ dt: Double, settings: SnowSettings, mouse: CGPoint, lowPower: Bool, calm: Bool, overControls: Bool) {
         guard !inFullScreen else { return }
         let cursor = XY(Float(mouse.x - panel.frame.minX), Float(mouse.y - panel.frame.minY))
-        interaction.prepare()
+        interaction.prepare(cursor: cursor, blocked: overControls)
         field.snowfall = settings.intensity
         field.wind = Float(settings.wind)
         field.thaws = settings.thaws

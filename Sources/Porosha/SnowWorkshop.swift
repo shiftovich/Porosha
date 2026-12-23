@@ -83,7 +83,8 @@ final class SnowWorkshop {
     private var lastPoint = Point.zero
     private var lastTime = 0.0
     private var dragVelocity = Point.zero
-    private var rolling = false
+    private weak var rollingOn: SnowLayer?
+    private var rollHeight: Float = 0
     private var ceiling: Float { max(90, simulation.height - topInset - 4) }
     var topInset: Float = 0
 
@@ -104,57 +105,74 @@ final class SnowWorkshop {
         return f
     }
 
-    /// The shortcuts also work immediately after clearing the desktop. Use the
-    /// nearest fresh powder where possible and supply the rest as packed snow.
+    #if POROSHA_TESTS
+    /// Fixtures for isolated physics and rendering tests.
     @discardableResult
     func quick(_ snowman: Bool) -> SnowFigure {
         let radii: [Float] = snowman ? [25, 19.5, 15.25] : [16]
-        let margin: Float = snowman ? 46 : 22
-        let width = simulation.width
-        var best = -Float.greatestFiniteMagnitude
-        var x = width * 0.82
-        for slot in 0...48 {
-            let pos = clamp(width * Float(slot) / 48, margin: margin)
-            var score = -abs(pos - width * 0.83) * 0.06
-            for f in figures where !f.hidden && f.base.y < 170 {
-                let gap = abs(pos - f.base.x) - margin - f.margin
-                score -= max(0, 15 - gap) * 4
-            }
-            for bed in simulation.snowBeds where bed.isDock {
-                if pos > bed.base.x - margin && pos < bed.base.x + bed.width + margin { score -= 160 }
-            }
-            if score > best { best = score; x = pos }
-        }
+        let x = clamp(simulation.width * 0.82 - Float(nextID % 8) * 60, margin: 46)
         let bed = simulation.snowBeds.first!
         let i = bed.clampedIndex(at: x)
-        _ = scoop(bed, x: x, reach: margin, budget: 540)
         let figure = make(Point(x, bed.surface(i) + 1), radii)
         figure.stackAge = 0
         figure.stand(on: bed, at: i)
-        simulation.sparkle(at: figure.base + Point(0, 9), count: snowman ? 32 : 15)
         return figure
     }
+    #endif
 
-    private func drift(near p: Point) -> SnowLayer? {
+    private func inside(_ p: Point) -> Bool {
+        p.x >= 0 && p.x < simulation.width && p.y >= 0 && p.y < simulation.height - topInset
+    }
+
+    /// The first contact needs snow right under the pointer. Without Option,
+    /// the window's title bar must remain available even on a crowded desktop.
+    private func drift(near p: Point, precise: Bool = false) -> SnowLayer? {
         var closest: SnowLayer?
         var distance: Float = .infinity
         for bed in simulation.snowBeds {
-            guard let i = bed.index(at: p.x), bed.visible[i] else { continue }
+            guard let i = bed.index(at: p.x), bed.visible[i], bed.heights[i] > 0.35 else { continue }
             let d = p.y - bed.surface(i)
-            guard p.y >= bed.floor(i) - 3, d <= 10, abs(d) < distance else { continue }
-            let range = max(i-5,0)...min(i+5,bed.count-1)
-            guard range.contains(where: { bed.visible[$0] && bed.heights[$0] > 0.35 }) else { continue }
+            if precise {
+                let top = bed.windowTop ?? bed.floor(i)
+                if top > simulation.height - 2 {
+                    // A maximized window has no space above its top edge.
+                    // Only the actual painted strip is draggable in that case.
+                    guard p.y >= bed.floor(i), d <= 0 else { continue }
+                } else {
+                    guard p.y >= top, d <= 6 else { continue }
+                }
+            } else {
+                guard p.y >= bed.floor(i) - 3, d <= 12 else { continue }
+            }
+            guard abs(d) < distance else { continue }
             distance = abs(d)
             closest = bed
         }
         return closest
     }
 
+    func canRoll(at point: Point) -> Bool {
+        inside(point) && drift(near: point, precise: true) != nil
+    }
+
     func hit(_ point: Point) -> SnowFigure? { figures.last { $0.contains(point) } }
 
     func canStart(_ point: Point) -> Bool {
-        guard point.x >= 0, point.x < simulation.width, point.y >= 0, point.y < ceiling else { return false }
-        return hit(point) != nil || drift(near: point) != nil
+        inside(point) && (hit(point) != nil || drift(near: point) != nil)
+    }
+
+    /// Remember the uncompressed surface. Once a ball is in motion it can
+    /// cross its own track and small bare patches without losing contact.
+    private func roll(at p: Point) -> SnowLayer? {
+        if let bed = rollingOn, simulation.snowBeds.contains(where: { $0 === bed }),
+           let i = bed.index(at: p.x), bed.visible[i] {
+            let height = p.y - bed.floor(i)
+            if height >= -7 && height <= max(rollHeight, bed.heights[i]) + 10 { return bed }
+        }
+        rollingOn = drift(near: p, precise: true) ?? drift(near: p)
+        guard let bed = rollingOn else { return nil }
+        rollHeight = max(p.y - bed.origin.y, bed.heights[bed.clampedIndex(at: p.x)])
+        return bed
     }
 
     /// Take a rounded bite out of just the exposed columns. The amount removed
@@ -178,21 +196,22 @@ final class SnowWorkshop {
 
     @discardableResult
     func begin(_ point: Point, time: Double) -> Bool {
-        guard held == nil, canStart(point) else { return false }
+        guard held == nil, inside(point) else { return false }
         let f: SnowFigure
+        rollingOn = nil
         if let existing = hit(point) {
             f = existing
             figures.removeAll { $0 === existing }
             figures.append(f)
             grip = point - f.base
-            rolling = false
-        } else if let source = drift(near: point) {
+        } else if let source = roll(at: point) {
             let amount = scoop(source, x: point.x, reach: 13, budget: 360)
             let radius = sqrt(64 + amount * 0.55)
             let x = clamp(point.x, margin: radius)
-            f = make(Point(x, max(0, source.surface(source.clampedIndex(at: x)) - 1)), [radius])
+            // Keep the whole ball in reach even if the window touches the menu bar.
+            let y = min(ceiling - 2 * radius, source.surface(source.clampedIndex(at: x)) - 1)
+            f = make(Point(x, max(0, y)), [radius])
             grip = Point(0, radius)
-            rolling = true
         } else { return false }
         held = f
         f.support = nil
@@ -216,27 +235,26 @@ final class SnowWorkshop {
             dragVelocity = dragVelocity * 0.35 + delta / elapsed * 0.65
             lastTime = time
         }
-        var pos = point - grip
         if f.radii.count == 1 {
             let steps = min(64, Int(distance / 5) + 1)
             if distance > 0.15 {
                 for i in 1...steps {
                     let p = lastPoint + delta * (Float(i) / Float(steps))
-                    guard let source = drift(near: p) else { continue }
+                    let wasRolling = rollingOn != nil
+                    guard let source = roll(at: p) else {
+                        if wasRolling { grip = Point(0, f.radius) }
+                        continue
+                    }
                     let room = (32 * 32 - f.radius * f.radius) / 0.55
                     let area = scoop(source, x: p.x, reach: max(9, f.radius * 0.83), budget: room)
                     f.radii[0] = min(32, sqrt(f.radius * f.radius + area * 0.55))
+                    f.angle -= delta.x / (Float(steps) * f.radius)
                 }
             }
-            if let source = drift(near: point) {
-                pos.y = max(0, source.surface(source.clampedIndex(at: point.x)) - 1)
-                f.angle -= delta.x / f.radius
-                rolling = true
-            } else if rolling && distance > 0.15 {
-                grip = Point(0, f.radius)
-                pos = point - grip
-                rolling = false
-            }
+        }
+        var pos = point - grip
+        if let source = rollingOn {
+            pos.y = source.surface(source.clampedIndex(at: point.x)) - 1
         }
         f.base = Point(clamp(pos.x, margin: f.margin), max(0, min(ceiling - f.height, pos.y)))
         lastPoint = point
@@ -248,19 +266,31 @@ final class SnowWorkshop {
         var result: SnowFigure?
         var best: Float = .infinity
         for f in figures where f !== moving && !f.hidden && f.radii.count + moving.radii.count <= 3 {
-            let combined = f.combined(with: moving)
-            let proposed = SnowFigure(id: f.id, base: f.base, radii: combined)
-            if f.base.y + proposed.height > ceiling { continue }
-            let top = f.base + Point(0, f.height)
-            let delta = moving.base - top
-            let distance = simd_length(delta)
-            if (f.contains(pointer) || (abs(delta.x) < max(18, f.radius + 6) && delta.y > -f.height - 6 && delta.y < 28))
-                && distance < best {
-                result = f
-                best = distance
-            }
+            // Aim with either the cursor or the centre of a ball grabbed off-axis.
+            // Allow more lateral play over the top than when parking side by side.
+            let top = f.base.y + f.height
+            let gap = moving.base.y - top
+            let y = max(pointer.y, moving.base.y)
+            let dx = min(abs(moving.base.x - f.base.x), abs(pointer.x - f.base.x))
+            let reach = y >= top - 6 ? max(27, min(44, f.radius + 0.6 * moving.radius + 8))
+                                     : max(18, f.radius + 6)
+            let direct = f.contains(pointer)
+            guard direct || (dx <= reach && y >= f.base.y - 6 && gap <= 31 + moving.radius * 0.5) else { continue }
+            let distance = (direct ? 0 : 100) + dx + max(0, gap) * 0.65
+            guard distance < best else { continue }
+            let proposed = SnowFigure(id: f.id, base: f.base, radii: f.combined(with: moving))
+            guard f.base.y + proposed.height <= ceiling else { continue }
+            result = f
+            best = distance
         }
         return result
+    }
+
+    /// Show a temporary fit without changing the path of the mouse or the ball.
+    var snapPreview: Point? {
+        guard let target, let held else { return nil }
+        let overlap = (target.radii.last! + held.radius) * 0.13
+        return target.base + Point(0, target.height - overlap)
     }
 
     func end(time: Double, toss: Bool = true) {
@@ -280,10 +310,10 @@ final class SnowWorkshop {
         } else {
             // The bottom of a figure, rather than the point where it was
             // grabbed, decides whether a placement is close enough to a sill.
-            if let support = placement(for: f), rolling || !toss || f.radii.count > 1
+            if let support = placement(for: f), rollingOn != nil || !toss || f.radii.count > 1
                 || time - lastTime > 0.075 || simd_length(dragVelocity) < 450 {
                 f.stand(on: support.bed, at: support.i)
-            } else if toss && !rolling && time - lastTime < 0.08 && f.radii.count == 1 && simd_length(dragVelocity) > 330 {
+            } else if toss && rollingOn == nil && time - lastTime < 0.08 && f.radii.count == 1 && simd_length(dragVelocity) > 330 {
                 f.velocity = simd_clamp(dragVelocity * 0.62, Point(-860,-780), Point(860,680))
             }
             simulation.sparkle(at: f.base + Point(0,3), count: 6)
@@ -291,7 +321,7 @@ final class SnowWorkshop {
         held = nil
         target = nil
         simulation.shaping = false
-        rolling = false
+        rollingOn = nil
     }
 
     private func placement(for f: SnowFigure) -> (bed: SnowLayer, i: Int)? {
@@ -328,6 +358,7 @@ final class SnowWorkshop {
     func clear() {
         held = nil
         target = nil
+        rollingOn = nil
         figures.removeAll()
         simulation.shaping = false
     }

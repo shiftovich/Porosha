@@ -131,7 +131,18 @@ enum WeatherTests {
         precondition(sim.puffs.isEmpty && floor.heights.allSatisfy { $0 == 10 })
         sim.reduceMotion = false
         sim.step(dt: 1/60, cursor: XY(70, 4))
-        precondition(!sim.puffs.isEmpty && floor.heights[floor.clampedIndex(at: 70)] < 10)
+        precondition(sim.puffs.isEmpty && floor.heights.allSatisfy { $0 == 10 })
+
+        // Moving the pointer still pushes flakes in the air.
+        let windy = SnowSimulation(width: 480, height: 240, snowfall: .steady, seed: 43)
+        let quiet = SnowSimulation(width: 480, height: 240, snowfall: .steady, seed: 43)
+        windy.primingSnow()
+        quiet.primingSnow()
+        let p = windy.flakes.first { $0.p.y > 60 }!.p
+        for field in [windy, quiet] { field.step(dt: 1/60, cursor: p - XY(14, 0)) }
+        windy.step(dt: 1/60, cursor: p)
+        quiet.step(dt: 1/60, cursor: p - XY(14, 0))
+        precondition(zip(windy.flakes, quiet.flakes).contains { $0.v.x > $1.v.x + 1 })
     }
 
     private static func modesAndWind() {

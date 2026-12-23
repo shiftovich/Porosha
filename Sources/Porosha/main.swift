@@ -26,8 +26,6 @@ final class SnowApp: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.contentViewController = NSHostingController(rootView: SnowControls(
             settings: settings,
-            makeBall: { [weak self] in self?.create(false) },
-            makeSnowman: { [weak self] in self?.create(true) },
             clear: { [weak self] in
                 self?.displays.forEach { display in
                     display.interaction.stop()
@@ -131,7 +129,7 @@ final class SnowApp: NSObject, NSApplicationDelegate {
         let dt = min(0.066, max(0.001, now - previousFrame))
         previousFrame = now
         let interval = now - previousScan
-        let dragging = NSEvent.pressedMouseButtons & 1 != 0 && !displays.contains { $0.workshop.held != nil }
+        let dragging = NSEvent.pressedMouseButtons & 1 != 0 && !displays.contains { $0.interaction.isTracking }
         if interval >= (dragging ? 0.029 : (lowPower ? 0.25 : 0.135)) {
             previousScan = now
             if let list = WindowGeometry.read() {
@@ -142,9 +140,10 @@ final class SnowApp: NSObject, NSApplicationDelegate {
             if idle != ((timer?.timeInterval ?? 0) > 0.4) { startTimer(idle: idle) }
         }
         let cursor = NSEvent.mouseLocation
+        let overControls = popover.isShown && popover.contentViewController?.view.window?.frame.contains(cursor) == true
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         for display in displays {
-            display.draw(dt, settings: settings, mouse: cursor, lowPower: lowPower, calm: calm)
+            display.draw(dt, settings: settings, mouse: cursor, lowPower: lowPower, calm: calm, overControls: overControls)
         }
     }
 
@@ -159,12 +158,6 @@ final class SnowApp: NSObject, NSApplicationDelegate {
     private func updateAvailability() {
         let full = chosenDisplay?.inFullScreen ?? true
         if settings.fullScreen != full { settings.fullScreen = full }
-    }
-
-    private func create(_ snowman: Bool) {
-        guard let display = chosenDisplay, !display.inFullScreen else { return }
-        popover.performClose(nil)
-        display.workshop.quick(snowman)
     }
 
     @objc private func click() {

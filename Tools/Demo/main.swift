@@ -1,7 +1,6 @@
 // A scripted desktop scene using the production motion and drawing routines.
 // Window, mountain skyline and pointer exist only in this demonstration.
 import AppKit
-import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -114,29 +113,27 @@ func drawWindow() {
     c.addPath(card)
     c.setFillColor(color(0x0B2449, 0.93))
     c.fillPath()
+    c.saveGState()
+    c.addPath(card)
+    c.clip()
+    let edge = window.frame.maxY - 42
+    c.drawLinearGradient(
+        grad([color(0x8FCCFA, 0.19), color(0x679ACD, 0.08)]),
+        start: p(0, window.frame.maxY), end: p(0, edge), options: [])
+    c.setFillColor(color(0xA2D6FF, 0.16))
+    c.fill(CGRect(x: window.frame.minX, y: edge, width: window.frame.width, height: 1))
+    c.restoreGState()
     c.addPath(card)
     c.setLineWidth(1.35)
     c.setStrokeColor(color(0xB2DBF5, 0.55))
     c.strokePath()
     c.translateBy(x: window.frame.minX - 20, y: window.frame.maxY - 74)
     for (i, rgb) in [0xFF7268, 0xFFCC52, 0x5EDD80].enumerated() {
-        ellipse(42 + 16 * CGFloat(i), 35, 5.2, 5.2, rgb)
+        ellipse(42 + 16 * CGFloat(i), 53, 5.2, 5.2, rgb)
     }
 }
 let backdrop = c.makeImage()!
-func caption(_ text: String) {
-    c.saveGState()
-    defer { c.restoreGState() }
-    c.translateBy(x: window.frame.minX - 20, y: window.frame.maxY - 74)
-    let f = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, 16, nil)
-    let attr = NSAttributedString(string: text, attributes: [.font: f, .foregroundColor: NSColor.white])
-    let line = CTLineCreateWithAttributedString(attr)
-    let dw = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-    c.textMatrix = .identity
-    c.textPosition = p((w - dw) * 0.5, 29.5)
-    CTLineDraw(line, c)
-}
-func drawCursor(_ pointer: SIMD2<Float>, _ held: Bool, _ option: Bool = true) {
+func drawCursor(_ pointer: SIMD2<Float>, _ held: Bool) {
     c.saveGState()
     defer { c.restoreGState() }
     c.translateBy(x: CGFloat(pointer.x), y: CGFloat(pointer.y))
@@ -155,23 +152,6 @@ func drawCursor(_ pointer: SIMD2<Float>, _ held: Bool, _ option: Bool = true) {
     c.addPath(arrow)
     c.setFillColor(color(0x0A1930))
     c.fillPath()
-    if option {
-        let key = CGPath(
-            roundedRect: CGRect(x: 17, y: -29, width: 24, height: 19), cornerWidth: 5, cornerHeight: 5,
-            transform: nil)
-        c.addPath(key)
-        c.setFillColor(color(held ? 0xB3F1FF : 0xFFFFFF))
-        c.fillPath()
-        c.setShadow(offset: .zero, blur: 0, color: nil)
-        c.setLineWidth(2)
-        c.setLineCap(.round)
-        c.setStrokeColor(color(0x13304C))
-        c.beginPath()
-        c.addLines(between: [p(22, -15.5), p(26, -15.5), p(31.5, -23.5), p(36, -23.5)])
-        c.move(to: p(31.5, -15.5))
-        c.addLine(to: p(36, -15.5))
-        c.strokePath()
-    }
 }
 func halo(_ x: Float, _ y: Float, _ radius: Float) {
     c.saveGState()
@@ -220,8 +200,9 @@ func drawSnow() {
 }
 func drawBall(_ f: SnowFigure, _ t: Int) {
     let pose = (136...139).contains(t) ? t - 122 : ((140...151).contains(t) ? t - 139 : 0)
-    let x = CGFloat(f.base.x)
-    let y = CGFloat(f.base.y)
+    let base = f === craft.held ? craft.snapPreview ?? f.base : f.base
+    let x = CGFloat(base.x)
+    let y = CGFloat(base.y)
     let radii = f.radii.map { (CGFloat($0) * 2).rounded() * 0.5 }
     let r = radii[0]
     let art = SculptureArt.render(radii: radii, variant: f.id, scale: 2, pose: pose)
@@ -295,6 +276,7 @@ for t in 0..<181 {
             id: 45, frame: CGRect(x: 20 + CGFloat(delta.x), y: -40 + CGFloat(delta.y), width: 600, height: 114))
         sim.updateWindows([window], interval: Float(dt))
         if [10, 47, 103].contains(t) {
+            precondition(craft.canRoll(at: pos))
             let ok = craft.begin(pos, time: now)
             precondition(ok)
         } else if craft.held != nil {
@@ -312,7 +294,7 @@ for t in 0..<181 {
             craft.end(time: now)
             precondition(craft.figures.count == 1)
         }
-        sim.shaping = true
+        sim.shaping = craft.held != nil
         let steps = Int(ceil(60 * dt))
         let step = Float(dt) / Float(steps)
         for _ in 0..<steps {
@@ -323,25 +305,12 @@ for t in 0..<181 {
         guard frames.contains(t) else { return }
         c.draw(backdrop, in: CGRect(x: 0, y: 0, width: w, height: h))
         drawSnow()
-        if t < 31 {
-            caption("Зажми ⌥ и веди по сугробу")
-        } else if t < 86 {
-            caption("Поставь второй снежок на первый")
-        } else if t < 136 {
-            caption("Добавь сверху третий снежок")
-        } else if t < 152 {
-            caption("Снеговик готов!")
-        } else {
-            caption("Сдвинь окно")
-        }
         for f in craft.figures where f !== craft.held { drawBall(f, t) }
-        if let f = craft.target {
-            halo(f.base.x, f.base.y + f.height, f.radii.last! + 6)
-        } else if craft.held == nil && craft.canStart(pos) && t < 136 {
-            halo(pos.x, pos.y, 11)
+        if let f = craft.held {
+            drawBall(f, t)
+            if let snap = craft.snapPreview { halo(snap.x, snap.y + f.radius, f.radius + 4) }
         }
-        if let f = craft.held { drawBall(f, t) }
-        drawCursor(pos, craft.held != nil || (153...176).contains(t), t < 136)
+        drawCursor(pos, craft.held != nil || (153...176).contains(t))
         resized.draw(c.makeImage()!, in: CGRect(x: 0, y: 0, width: w, height: h))
         let delay = dt == 0.075 ? (t % 2 == 0 ? 0.07 : 0.08) : dt
         CGImageDestinationAddImage(

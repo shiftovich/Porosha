@@ -35,6 +35,7 @@ final class SnowLayer {
     var origin: XY
     var base: XY { origin }
     var isDock: Bool
+    var windowTop: Float?
     let columnWidth: Float = 3
     var opensAtEdges: Bool { id != 0 }
     var count: Int { heights.count }
