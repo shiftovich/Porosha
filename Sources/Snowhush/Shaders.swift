@@ -23,10 +23,6 @@ struct Sprite {
     float size;
     float alpha;
     float soft;
-    float tintAmount;
-    float tintRed;
-    float tintGreen;
-    float tintBlue;
     float lump;
 };
 
@@ -35,7 +31,6 @@ struct SpriteOut {
     float pointSize [[point_size]];
     float alpha;
     float soft;
-    float4 tint;
     float3 light;
     float2 streak;
     float radius;
@@ -63,7 +58,6 @@ vertex SpriteOut spriteVertex(uint vid [[vertex_id]],
     // A streak spreads the same flake over more pixels, so each is fainter.
     out.alpha = s.alpha * min(pixels / 2.0, 1.0) * pixels / max(pixels + length(streak) * 0.6, 0.001);
     out.soft = s.soft;
-    out.tint = float4(s.tintRed, s.tintGreen, s.tintBlue, s.tintAmount);
     out.light = u.light.rgb;
     out.lump = s.lump;
     out.spin = s.lump > 0.0 ? u.time * (s.lump - 0.5) * 9.0 + s.lump * 40.0 : 0.0;
@@ -91,7 +85,7 @@ fragment float4 spriteFragment(SpriteOut in [[stage_in]], float2 coord [[point_c
     float3 core = float3(0.965, 0.975, 0.995);
     float3 rim = float3(0.62, 0.67, 0.77);
     float3 color = mix(core, rim, saturate(smoothstep(0.35, 1.0, r) * 0.65 + shading));
-    color = mix(color, in.tint.rgb, in.tint.a) * in.light;
+    color *= in.light;
     return float4(color * a, a);
 }
 

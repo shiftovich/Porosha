@@ -158,7 +158,7 @@ final class WindowTracker {
         return shift
     }
 
-    /// Catches a minimize as it starts, from the click on the window's minimize button or ⌘M: the window list
+    /// Catches a minimize as it starts, from the click on the window's minimize button: the window list
     /// shows nothing until the genie animation is over. Returns whether a window just started leaving.
     private func watchForMinimize(now: CFTimeInterval) -> Bool {
         if !leaving.isEmpty { leaving = leaving.filter { $0.value > now } }
@@ -175,20 +175,6 @@ final class WindowTracker {
         }
         buttonDown = down
 
-        let flags = CGEventSource.flagsState(.combinedSessionState)
-        // 0x2E is the M key.
-        if flags.contains(.maskCommand), CGEventSource.keyState(.combinedSessionState, key: 0x2E),
-           let app = NSWorkspace.shared.frontmostApplication?.processIdentifier {
-            let windows = Self.windowList(now: now).filter {
-                $0[kCGWindowOwnerPID as String] as? Int32 == app && $0[kCGWindowLayer as String] as? Int == 0
-            }
-            // ⌥⌘M minimizes all of the app's windows.
-            for entry in flags.contains(.maskAlternate) ? windows : Array(windows.prefix(1)) {
-                guard let id = entry[kCGWindowNumber as String] as? CGWindowID, leaving[id] == nil else { continue }
-                leaving[id] = now + 1
-                started = true
-            }
-        }
         return started
     }
 

@@ -5,11 +5,11 @@ enum Snowfall: Int, CaseIterable {
 
     var title: String {
         switch self {
-        case .off: "Off"
-        case .light: "Light"
-        case .steady: "Steady"
-        case .heavy: "Heavy"
-        case .variable: "Variable"
+        case .off: "Пауза"
+        case .light: "Лёгкий"
+        case .steady: "Обычный"
+        case .heavy: "Сильный"
+        case .variable: "Переменный"
         }
     }
 
@@ -27,27 +27,20 @@ enum Snowfall: Int, CaseIterable {
 enum Preferences {
     private static let defaults = UserDefaults.standard
     private static let snowfallKey = "snowfall"
-    private static let behindWindowsKey = "behindWindows"
     private static let meltSnowKey = "meltSnow"
-    private static let accumulateKey = "accumulate"
     private static let snowOnWindowsKey = "snowOnWindows"
-    private static let welcomedKey = "welcomed"
-    private static let showInScreenshotsKey = "showInScreenshots"
 
     static func registerDefaults() {
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         defaults.register(defaults: [
             snowfallKey: (calm ? Snowfall.light : .steady).rawValue,
-            behindWindowsKey: false,
             meltSnowKey: true,
-            accumulateKey: true,
             snowOnWindowsKey: true,
-            showInScreenshotsKey: false,
         ])
     }
 
     static var snowfall: Snowfall {
-        get { Snowfall(rawValue: defaults.integer(forKey: snowfallKey)) ?? .steady }
+        get { Snowfall(rawValue: max(1, defaults.integer(forKey: snowfallKey))) ?? .steady }
         set { defaults.set(newValue.rawValue, forKey: snowfallKey) }
     }
 
@@ -56,28 +49,8 @@ enum Preferences {
         set { defaults.set(newValue, forKey: snowOnWindowsKey) }
     }
 
-    static var accumulate: Bool {
-        get { defaults.bool(forKey: accumulateKey) }
-        set { defaults.set(newValue, forKey: accumulateKey) }
-    }
-
     static var meltSnow: Bool {
         get { defaults.bool(forKey: meltSnowKey) }
         set { defaults.set(newValue, forKey: meltSnowKey) }
-    }
-
-    static var welcomed: Bool {
-        get { defaults.bool(forKey: welcomedKey) }
-        set { defaults.set(newValue, forKey: welcomedKey) }
-    }
-
-    static var behindWindows: Bool {
-        get { defaults.bool(forKey: behindWindowsKey) }
-        set { defaults.set(newValue, forKey: behindWindowsKey) }
-    }
-
-    static var showInScreenshots: Bool {
-        get { defaults.bool(forKey: showInScreenshotsKey) }
-        set { defaults.set(newValue, forKey: showInScreenshotsKey) }
     }
 }

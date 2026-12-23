@@ -9,20 +9,8 @@ struct Sprite {
     var size: Float
     var alpha: Float
     var soft: Float
-    /// How much of `tint` shows instead of snow white.
-    var tintAmount: Float = 0
-    var tintRed: Float = 1
-    var tintGreen: Float = 1
-    var tintBlue: Float = 1
     /// Gives a lump of snow its ragged outline and tumble; zero for a round flake.
     var lump: Float = 0
-}
-
-/// A bit of something that crumbles into snow, such as a window: it keeps its colour for a moment while it falls.
-struct ScatterPiece {
-    var position: SIMD2<Float>
-    var velocity: SIMD2<Float>
-    var color: SIMD3<Float>
 }
 
 struct PileLayer {
@@ -47,10 +35,6 @@ private struct Flake {
     var swayRate: Float
     var swayAmount: Float
     var settles: Bool
-    /// Scales the snow it leaves where it lands.
-    var mass: Float = 1
-    var tint = SIMD3<Float>(repeating: 1)
-    var tintAmount: Float = 0
     /// The direction of the gust that caught the flake and carries it off the screen; zero until then.
     var blown: Float = 0
 }
@@ -125,13 +109,6 @@ final class SnowSimulation {
     var accumulates = true
     /// Screen edges with no display past them: a window slid past one leaves its snow heaped against the edge.
     var walls: (left: Bool, right: Bool) = (false, false)
-    /// Keeps the snowfall from starting until a scattered window's snow first reaches the bottom of the screen.
-    var snowfallHeld = false {
-        didSet { updateTarget() }
-    }
-    /// Called when the held snowfall starts by itself, so the other displays can start theirs.
-    var snowfallReleased: () -> Void = {}
-
     private let groundDepth: Float = 40
     private let ledgeDepth: Float = 14
     private let thawDepth: Float = 8
@@ -194,7 +171,6 @@ final class SnowSimulation {
     /// Windows that went off screen without a word yet on why; a Space switch keeps their snow, anything else drops it.
     private var parking: [(id: CGWindowID, ledge: SnowLayer, since: Double)] = []
     private var spaceChangedAt: Double = -10
-    private var scatteredUntil: Double = -10
     private var strength: Float = 1
     private var strengthTarget: Float = 1
     private var nextShift: Double = 0
@@ -217,6 +193,36 @@ final class SnowSimulation {
         )
         layers = [ground]
         updateTarget()
+    }
+
+    var snowBeds: [SnowLayer] { layers }
+    var shaping = false
+    func primingSnow() {
+        guard snowfall != .off, !hasSnow else { return }
+        for i in 0..<ground.count {
+            let x = ground.centerX(i)
+            ground.set(i, 6 + 1.4 * cos(x * 0.023) + 0.75 * sin(x * 0.062))
+        }
+        ground.refreshTop()
+        for _ in 0..<targetFlakes { flakes.append(makeFlake(y: random.range(0, height))) }
+    }
+
+    /// Loose powder marks the instant a ball is packed or a stack locks together.
+    func sparkle(at origin: SIMD2<Float>, count: Int) {
+        for _ in 0..<max(0, min(count, maxMotes - motes.count)) {
+            motes.append(Mote(position: origin, velocity: SIMD2(random.range(-79,79), random.range(20,115)),
+                              size: random.range(2.1,5.2), alpha: random.range(0.55,0.95),
+                              life: random.range(0.35,0.72)))
+        }
+        lastCursorPush = clock
+    }
+
+    func crumble(at origin: SIMD2<Float>, radius: Float) {
+        for _ in 0..<12 {
+            release(radius * radius * 0.12, at: origin, velocity: SIMD2(random.range(-105,105), random.range(0,125)),
+                    spread: SIMD2(radius * 0.7, radius * 0.7), scatter: 0.45)
+        }
+        sparkle(at: origin, count: 15)
     }
 
     var pileTop: Float { ground.top }
@@ -243,7 +249,14 @@ final class SnowSimulation {
         slideWind = abs(slideWind) < 1 ? 0 : slideWind * exp(-dt / slideCalm)
         expireParking()
         for ledge in ledgeList { carry(ledge, dt: dt) }
-        trackCursor(point, dt: dt)
+        if shaping {
+            for layer in heldLayers { layer.releaseSupport() }
+            heldLayers.removeAll(keepingCapacity: true)
+            cursor = nil
+            cursorVelocity = .zero
+        } else {
+            trackCursor(point, dt: dt)
+        }
         for ledge in ledgeList where !ledge.carried { confine(ledge) }
         blow(dt: dt)
         skim(dt: dt)
@@ -258,9 +271,9 @@ final class SnowSimulation {
             layer.previousBaseY = layer.base.y
         }
         // Only a cursor that actually displaces snow needs the full rate; one passing near it or resting in it changes nothing.
-        let pushed = clock - lastWindowMotion < 0.6 || clock - lastCursorPush < 0.3 || gust != nil
+        let pushed = shaping || clock - lastWindowMotion < 0.6 || clock - lastCursorPush < 0.3 || gust != nil
         // The steady trickle off window corners is a few tiny grains at a time; they read fine at the calm rate.
-        let flying = grains.count > 24 || clock < scatteredUntil || abs(slideWind) > 20
+        let flying = grains.count > 24 || abs(slideWind) > 20
         if pushed {
             pace = .interactive
         } else if flying {
@@ -281,11 +294,7 @@ final class SnowSimulation {
                 velocity: flake.velocity,
                 size: flake.size,
                 alpha: flake.alpha,
-                soft: flake.soft,
-                tintAmount: flake.tintAmount,
-                tintRed: flake.tint.x,
-                tintGreen: flake.tint.y,
-                tintBlue: flake.tint.z
+                soft: flake.soft
             )
             count += 1
         }
@@ -489,6 +498,24 @@ final class SnowSimulation {
             ledge.offset = .zero
             ledge.offsetVelocity = .zero
             ledge.trackVelocity = .zero
+        }
+
+        // Gentle drags also dust off a few loose grains. Deposit them just
+        // under the old edge so the same sill cannot immediately catch them.
+        let travel = simd_length(displacement)
+        if !resized && !ledge.isDock && ledge.top > 0.5 && travel / elapsed < jumpSpeed && travel / elapsed > 12 {
+            let picks = Int(min(0.26, travel * 0.003) * Float(ledge.count) + random.next())
+            for _ in 0..<picks {
+                let i = min(ledge.count - 1, Int(random.next() * Float(ledge.count)))
+                let h = ledge.heights[i]
+                guard ledge.visible[i], h > 0.35 else { continue }
+                let take = h * random.range(0.25, 0.65)
+                ledge.set(i, h - take)
+                release(take * columnWidth, at: SIMD2(ledge.centerX(i), ledge.floor(i) - 2),
+                        velocity: SIMD2(shift / elapsed * 0.16, -36),
+                        spread: SIMD2(columnWidth / 2, 0.75), scatter: 0.22)
+                heightsChanged = true
+            }
         }
 
         if resized {
@@ -948,7 +975,6 @@ final class SnowSimulation {
             if flake.phase > phaseWrap { flake.phase -= phaseWrap }
             let sway = (cos(flake.phase) + 0.3 * cos(flake.phase * 2.3)) * flake.swayAmount
             let flutter = 1 + 0.12 * sin(flake.phase * 1.3)
-            if flake.tintAmount > 0 { flake.tintAmount = max(0, flake.tintAmount - dt * 1.3) }
             let previousY = flake.position.y
             flake.position.x += (flake.velocity.x + sway) * dt
             flake.position.y += flake.velocity.y * flutter * dt
@@ -966,11 +992,7 @@ final class SnowSimulation {
 
             if flake.settles && accumulates && flake.blown == 0 {
                 if let hit = landing(x: flake.position.x, from: previousY, to: flake.position.y) {
-                    if snowfallHeld && flake.mass < 1 && hit.layer === ground {
-                        snowfallHeld = false
-                        snowfallReleased()
-                    }
-                    hit.layer.deposit(flake.size * flake.size * deposition * flake.mass * hit.layer.fill(hit.index), at: flake.position.x, wide: true)
+                    hit.layer.deposit(flake.size * flake.size * deposition * hit.layer.fill(hit.index), at: flake.position.x, wide: true)
                     heightsChanged = true
                     recycle(i)
                     i -= 1
@@ -1047,30 +1069,6 @@ final class SnowSimulation {
         }
     }
 
-    /// Turns the pieces into snowflakes that drift down and fade to white; together they leave a small drift.
-    func scatter(_ pieces: [ScatterPiece]) {
-        scatteredUntil = clock + 8
-        for piece in pieces {
-            let depth = pow(random.next(), 0.7)
-            flakes.append(Flake(
-                position: piece.position,
-                velocity: piece.velocity,
-                fallSpeed: 70 + depth * 170 + random.range(0, 40),
-                size: 1.8 + depth * 2.6,
-                depth: depth,
-                alpha: 0.5 + depth * 0.45,
-                soft: 0.7 - depth * 0.4,
-                phase: random.range(0, phaseWrap),
-                swayRate: random.range(0.6, 1.8),
-                swayAmount: random.range(8, 24),
-                settles: true,
-                mass: 0.06,
-                tint: piece.color,
-                tintAmount: 1
-            ))
-        }
-    }
-
     private func removeGrain(_ i: Int) {
         grains.swapAt(i, grains.count - 1)
         grains.removeLast()
@@ -1134,11 +1132,6 @@ final class SnowSimulation {
 
     /// Wanders between light lulls, steady snow and heavy flurries.
     private func vary(dt: Float) {
-        // In case none of the scattered snow makes it to the bottom, say because it all came to rest on windows.
-        if snowfallHeld && scatteredUntil > 0 && clock > scatteredUntil {
-            snowfallHeld = false
-            snowfallReleased()
-        }
         if snowfall != .variable {
             strengthTarget = 1
         } else if clock >= nextShift {
@@ -1309,7 +1302,7 @@ final class SnowSimulation {
     }
 
     private func updateTarget() {
-        targetFlakes = snowfallHeld ? 0 : Int(snowfall.flakesPerMegapoint * strength * density * width * height / 1_000_000)
+        targetFlakes = Int(snowfall.flakesPerMegapoint * strength * density * width * height / 1_000_000)
     }
 
     private static func columnCount(for width: Float, columnWidth: Float) -> Int {

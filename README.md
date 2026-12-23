@@ -1,62 +1,50 @@
-<p align="center">
-  <img src="site/assets/icon-512.png" width="128" height="128" alt="Snowhush icon">
-</p>
+# Пороша 2
 
-<h1 align="center">Snowhush</h1>
+Снег для macOS, который ложится на окна и осыпается, когда их двигаешь. По сугробам можно катать снежки и складывать из них снеговиков.
 
-<p align="center">It's snowing on your desktop.</p>
+![Как скатать три снежка и поставить их друг на друга](Docs/Assembly.gif)
 
-<p align="center">
-  <a href="https://github.com/mbezruchko/Snowhush/releases/latest/download/Snowhush.dmg"><b>Download for macOS</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/mbezruchko/Snowhush/releases/latest/download/Snowhush-Setup.exe"><b>Download for Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/mbezruchko/Snowhush/releases/latest/download/Snowhush-x86_64.AppImage"><b>Download for Linux</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://snowhush.pages.dev">snowhush.pages.dev</a>
-  <br>
-  <sub>macOS 14 or later · Windows 10 or 11 · Linux with KDE Plasma 6, Sway or niri · free and open source</sub>
-</p>
+*В демонстрации движение мыши смоделировано. Для лепки использованы код приложения и его графика.*
 
-https://github.com/user-attachments/assets/291c3cd5-3563-4b86-8b66-dfd924f980fc
+## Запуск
 
-A tiny app that lives in the menu bar on macOS and in the tray on Windows and Linux. Soft snow drifts across your screen, settles along the tops of your windows and slips off when you drag them. Sweep the drift aside with your cursor.
+Распакуй архив и открой «Пороша.app». Нужны macOS 14 или новее и поддержка Metal. Готовая локальная сборка предназначена для Mac с Apple Silicon. Программа не добавляет себя в автозапуск. Если уже открыта предыдущая «Пороша» или другая программа со снегом, закрой её через меню, чтобы снегопады не накладывались.
 
-## What the snow does
+При открытии появится снежинка в строке меню. На первом экране настроек можно сразу слепить снежок или снеговика. Они появятся у нижнего края экрана, где находится указатель. Левый клик по снежинке открывает панель. Правый ставит эффект на паузу и возобновляет его.
 
-- **Falls.** Every flake keeps its own pace and sways in a slow breeze. Variable lets the snowfall rise and ease on its own over the day.
-- **Settles.** It piles up and slumps to a natural slope along the bottom of the screen, on any window with room above it, and on the Dock.
-- **Moves.** Push the cursor through a drift and it parts and sprays. Drag or shake a window and its snow slides off and lands below.
-- **Drops.** Close or minimize a window and its snow drops at once, in lumps that burst into powder where they land.
-- **Melts.** With Melt Snow on, the drift thaws slowly, so it never takes over your screen.
-- **Hides.** Screenshots and screen sharing show your desktop without it, unless you turn on Show in Screenshots.
-- **Rests.** About 6% of one processor core and 65 MB of memory, and less on battery or in Low Power Mode. It pauses while your screen sleeps, locks or is covered.
+<img src="Docs/Controls.png" width="344" alt="Панель управления снегопадом">
 
-Everything else lives in the menu bar: Snowfall (Off, Light, Steady, Heavy, Variable), Accumulate, Melt Snow, Snow on Windows, Clear Snow, Behind Windows, Show in Screenshots and Open at Login.
+## Лепка мышью или трекпадом
 
-## Building
+1. Зажми **⌥ Option** и наведи указатель на сугроб внизу экрана или на верхнем краю окна. Подсветка показывает, что здесь можно лепить.
+2. Нажми левую кнопку и веди по сугробу. Снежок растёт, оставляя за собой бороздку. Подними его над сугробом и отпусти. При быстром броске снежок продолжит лететь.
+3. Поднеси второй снежок к первому. Когда появится кольцо, отпусти кнопку. Добавь третий шар, и у снеговика появятся шапка, шарф и морковка.
+4. Чтобы переставить фигуру, перетащи её с зажатой **⌥**. Чтобы рассыпать обратно в снег, нажми на неё правой кнопкой с **⌥**.
+
+При обычной работе клики проходят сквозь снег. «Очистить» убирает сугробы и все фигуры, после чего снег снова начинает копиться. «Пауза» скрывает весь эффект, сохраняя сцену до возобновления. «Выйти» завершает программу.
+
+## Особенности
+
+- Снег копится на окнах, над которыми есть место. Если окно развёрнуто, потяни его немного вниз. Сугроб виден на открытой части кромки, на нижнем Dock и у нижнего края экрана.
+- При перемещении окна фигуры едут вместе с ним. После закрытия падают на ближайшую опору. На каждом дисплее независимая сцена. За раз можно разместить до 48 фигур на дисплей. Следующая фигура рассыпает самую старую.
+- В меню регулируются сила снега, таяние и оседание на окнах. Настройки хранятся локально, фигурки сохраняются до выхода. Нет аккаунтов, сетевых игр, загрузки обоев и автоматического обновления.
+- Для определения границ окон используется Core Graphics. Для положения Dock и распознавания рабочих столов сохранены дополнительные функции SkyLight из Snowhush. Если они недоступны, эти эффекты могут работать не полностью. Приложение не делает снимков экрана и не требует отдельного доступа к клавиатуре.
+
+## Сборка и проверка
+
+Установи Command Line Tools для Xcode с поддержкой Swift 5.9 или новее. В папке проекта выполни
 
 ```sh
-./build.sh            # build/Snowhush.app, signed ad hoc
-open build/Snowhush.app
-windows/build.sh      # dist/Snowhush-Setup.exe, cross-compiled from macOS
+./test.sh
+./build.sh
 ```
 
-### Linux
+Приложение для архитектуры текущего Mac и архив появятся в папке `dist`. Зависимости загружать не нужно. Сборка использует локальную подпись ad hoc без нотариального заверения Apple.
 
-`linux/` is a native version for Wayland: KDE Plasma 6, Sway and niri. It shares the snow's physics with the Windows version and draws with OpenGL ES in a layer-shell overlay. Wayland doesn't tell apps where other windows are or where the pointer is, so each compositor is asked in its own way: on KDE, Snowhush loads a small KWin script (`linux/src/snowhush.js`) while it runs, which reports both; Sway and niri answer over their IPC sockets, though they don't tell where the pointer is, and niri only where floating windows are, so on niri only those collect snow.
+Тесты воспроизводят движение и перекрытие окон, накопление снега, лепку, полёт, стыковку, рассыпание и очистку фигур. Они также посылают синтетические события мыши собственной скрытой панели. Если доступен Metal, тест создаёт графический конвейер приложения.
 
-Each release carries an AppImage that runs on any distribution, a `.deb` and an `.rpm`. On Arch, `makepkg -si` in `linux/packaging/aur` installs the release's build as a package. To build it yourself:
+## Происхождение
 
-```sh
-cd linux && cargo build --release   # linux/target/release/snowhush
-cd linux/packaging && makepkg -si   # Arch: builds and installs it with its icon and menu entry
-```
+Ветка `snow-only` основана на [Snowhush v0.5.8](https://github.com/mbezruchko/Snowhush/tree/v0.5.8) от Mykhailo Bezruchko, коммит `6dbdea1`. В этой версии уже есть симуляция снега и рендерер Metal. Для «Пороши» оставлена версия под macOS, убраны установщик, обновления и сторонние зависимости. Добавлены ручная лепка, перетаскивание, сборка фигур, русская панель и собственная графика.
 
-`linux/bench/run.sh sway|niri|kwin` tries it in a compositor inside a container, without a display.
-
-Everything lives in the tray, as on Windows. Settings go to `~/.config/snowhush/settings`, Open at Login to `~/.config/autostart/snowhush.desktop`, the log to `~/.local/state/snowhush/snowhush.log`.
-
-## License
-
-[MIT](LICENSE)
+Текст [лицензии MIT исходной версии](LICENSE) включён и в проект, и в собранное приложение.

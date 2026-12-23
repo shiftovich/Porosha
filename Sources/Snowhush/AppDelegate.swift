@@ -1,68 +1,128 @@
 import AppKit
 import MetalKit
-import ServiceManagement
-import Sparkle
+import SwiftUI
+import Combine
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUStandardUserDriverDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var device: MTLDevice!
     private var screens: [ScreenSnow] = []
-    private var snowfall = Snowfall.steady
-    private var accumulates = true
-    private var thaws = true
-    private var snowOnWindows = true
-    private var behindWindows = false
-    private var snowfallHeld = false
+    private lazy var settings = SnowSettings()
+    private let popover = NSPopover()
     private var statusItem: NSStatusItem!
-    private let snowfallSlider = SnowfallSlider()
-    private var accumulateItem: NSMenuItem!
-    private var meltItem: NSMenuItem!
-    private var snowOnWindowsItem: NSMenuItem!
-    private var clearItem: NSMenuItem!
-    private var behindWindowsItem: NSMenuItem!
-    private var screenshotsItem: NSMenuItem!
-    private var loginItem: NSMenuItem!
+    private var subscriptions = Set<AnyCancellable>()
     private var observers: [NSObjectProtocol] = []
     private var screensAsleep = false
     private var screenLocked = false
     private var sessionInactive = false
-    private var updater: SPUStandardUpdaterController!
-    private var welcome: WelcomeController?
+    private var paused = false
     private let power = PowerMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if AppMover.moveIfNeeded() {
-            NSApp.terminate(nil)
-            return
-        }
         Preferences.registerDefaults()
         guard let device = MTLCreateSystemDefaultDevice() else {
-            NSApp.terminate(nil)
+            fail("Приложению нужна поддержка Metal.")
             return
         }
         self.device = device
-        snowfall = Preferences.snowfall
-        accumulates = Preferences.accumulate
-        thaws = Preferences.meltSnow
-        snowOnWindows = Preferences.snowOnWindows
-        behindWindows = Preferences.behindWindows
-        snowfallHeld = !Preferences.welcomed
         syncScreens()
         guard !screens.isEmpty else {
-            NSApp.terminate(nil)
+            fail("Не удалось запустить отрисовку на экране.")
             return
         }
-
-        updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
-        statusItem = makeStatusItem()
-        updateStatusIcon()
+        prepareControls()
         observeSystem()
-        if snowfallHeld {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.showWelcome() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.showControls() }
+    }
+
+    private func fail(_ reason: String) {
+        if !NSScreen.screens.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Пороша"
+            alert.informativeText = reason
+            alert.runModal()
+        }
+        NSApp.terminate(nil)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showControls()
+        return true
+    }
+
+    private func prepareControls() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(togglePopover)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        statusItem.button?.toolTip = "Пороша"
+        popover.behavior = .transient
+        let panel = SnowControls(
+            settings: settings,
+            makeBall: { [weak self] in self?.create(snowman: false) },
+            makeSnowman: { [weak self] in self?.create(snowman: true) },
+            clear: { [weak self] in self?.clearSnow() },
+            quit: { NSApp.terminate(nil) }
+        )
+        let controller = NSHostingController(rootView: panel)
+        popover.contentViewController = controller
+        popover.contentSize = controller.view.fittingSize
+        settings.$paused.sink { [weak self] paused in
+            guard let self else { return }
+            let symbol = paused ? "pause.circle" : "snowflake"
+            let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: "Пороша")
+            icon?.isTemplate = true
+            self.statusItem.button?.image = icon
+            guard paused != self.paused else { return }
+            self.paused = paused
+            self.screens.forEach { $0.setHidden(paused) }
+            self.updateActivity()
+        }.store(in: &subscriptions)
+        settings.$intensity.dropFirst().sink { [weak self] value in
+            Preferences.snowfall = value
+            self?.screens.forEach { $0.simulation.snowfall = value }
+        }.store(in: &subscriptions)
+        settings.$thaws.dropFirst().sink { [weak self] enabled in
+            Preferences.meltSnow = enabled
+            self?.screens.forEach { $0.simulation.thaws = enabled }
+        }.store(in: &subscriptions)
+        settings.$onWindows.dropFirst().sink { [weak self] enabled in
+            Preferences.snowOnWindows = enabled
+            if !enabled { self?.screens.forEach { $0.dropWindowSnow() } }
+        }.store(in: &subscriptions)
+    }
+
+    @objc private func togglePopover() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            settings.paused.toggle()
+        } else if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            showControls()
         }
     }
 
-    // A menu bar app has no Dock icon to badge, so update reminders are left to Sparkle's own gentle alerts.
-    var supportsGentleScheduledUpdateReminders: Bool { true }
+    private func showControls() {
+        guard let button = statusItem?.button, !popover.isShown else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func create(snowman: Bool) {
+        guard !paused else { return }
+        let mouse = NSEvent.mouseLocation
+        let display = screens.first { $0.screen.frame.contains(mouse) } ?? screens.first
+        display?.workshop.quick(snowman)
+        popover.performClose(nil)
+    }
+
+    private func clearSnow() {
+        let direction = screens.first?.simulation.breezeDirection ?? -1
+        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        for snow in screens {
+            snow.workshop.clear()
+            snow.simulation.blowAway(direction: direction, calm: calm)
+        }
+    }
 
     // MARK: - Displays
 
@@ -76,159 +136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
         for screen in current {
             if let existing = screens.first(where: { $0.displayID == screen.displayID }) {
                 existing.fit(to: screen)
-            } else if let snow = ScreenSnow(screen: screen, device: device, snowOnWindows: { [unowned self] in snowOnWindows }) {
-                snow.simulation.snowfallHeld = snowfallHeld
-                snow.simulation.snowfallReleased = { [weak self] in self?.releaseSnowfall() }
+            } else if let snow = ScreenSnow(screen: screen, device: device, snowOnWindows: { [weak self] in self?.settings.onWindows ?? false }) {
+                if paused { snow.setHidden(true) }
                 snow.apply(power.budget)
                 screens.append(snow)
             }
         }
         updateActivity()
-    }
-
-    private func releaseSnowfall() {
-        snowfallHeld = false
-        for snow in screens { snow.simulation.snowfallHeld = false }
-    }
-
-    private func showWelcome() {
-        let welcome = WelcomeController()
-        welcome.scatter = { [weak self] pieces in
-            guard let self, let first = pieces.first else { return }
-            let point = CGPoint(x: CGFloat(first.position.x), y: CGFloat(first.position.y))
-            guard let snow = screens.first(where: { $0.window.frame.contains(point) }) ?? screens.first else { return }
-            let origin = SIMD2(Float(snow.window.frame.minX), Float(snow.window.frame.minY))
-            snow.simulation.scatter(pieces.map { piece in
-                var local = piece
-                local.position -= origin
-                return local
-            })
-        }
-        welcome.skipped = { [weak self] in self?.releaseSnowfall() }
-        welcome.finished = { [weak self] in
-            Preferences.welcomed = true
-            self?.welcome = nil
-        }
-        self.welcome = welcome
-        welcome.show()
-    }
-
-    // MARK: - Menu
-
-    private func makeStatusItem() -> NSStatusItem {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "Snowhush")
-
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.autoenablesItems = false
-
-        menu.addItem(.sectionHeader(title: "Snowfall"))
-        snowfallSlider.changed = { [unowned self] in select($0) }
-        let sliderItem = NSMenuItem()
-        sliderItem.view = snowfallSlider
-        menu.addItem(sliderItem)
-        menu.addItem(.separator())
-        accumulateItem = add("Accumulate", #selector(toggleAccumulate), to: menu)
-        meltItem = add("Melt Snow", #selector(toggleMeltSnow), to: menu)
-        snowOnWindowsItem = add("Snow on Windows", #selector(toggleSnowOnWindows), to: menu)
-        clearItem = add("Clear Snow", #selector(clearSnow), to: menu)
-        menu.addItem(.separator())
-        behindWindowsItem = add("Behind Windows", #selector(toggleBehindWindows), to: menu)
-        screenshotsItem = add("Show in Screenshots", #selector(toggleScreenshots), to: menu)
-        loginItem = add("Open at Login", #selector(toggleOpenAtLogin), to: menu)
-        menu.addItem(.separator())
-        let updates = menu.addItem(withTitle: "Check for Updates…", action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
-        updates.target = updater
-        menu.addItem(withTitle: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-
-        item.menu = menu
-        return item
-    }
-
-    @discardableResult
-    private func add(_ title: String, _ action: Selector, to menu: NSMenu) -> NSMenuItem {
-        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-        item.target = self
-        return item
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        snowfallSlider.snowfall = snowfall
-        accumulateItem.state = accumulates ? .on : .off
-        meltItem.state = thaws ? .on : .off
-        meltItem.isEnabled = accumulates
-        snowOnWindowsItem.state = snowOnWindows ? .on : .off
-        snowOnWindowsItem.isEnabled = !behindWindows
-        clearItem.isEnabled = screens.contains { $0.simulation.hasSnow || $0.simulation.spriteCount > 0 }
-        behindWindowsItem.state = behindWindows ? .on : .off
-        screenshotsItem.state = Preferences.showInScreenshots ? .on : .off
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
-    }
-
-    private func select(_ snowfall: Snowfall) {
-        self.snowfall = snowfall
-        Preferences.snowfall = snowfall
-        for snow in screens { snow.simulation.snowfall = snowfall }
-        updateStatusIcon()
-    }
-
-    @objc private func toggleAccumulate() {
-        accumulates.toggle()
-        Preferences.accumulate = accumulates
-        for snow in screens { snow.simulation.accumulates = accumulates }
-    }
-
-    @objc private func toggleMeltSnow() {
-        thaws.toggle()
-        Preferences.meltSnow = thaws
-        for snow in screens { snow.simulation.thaws = thaws }
-    }
-
-    @objc private func toggleSnowOnWindows() {
-        snowOnWindows.toggle()
-        Preferences.snowOnWindows = snowOnWindows
-        if !snowOnWindows { screens.forEach { $0.dropWindowSnow() } }
-    }
-
-    @objc private func clearSnow() {
-        let direction = screens.first?.simulation.breezeDirection ?? -1
-        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        for snow in screens { snow.simulation.blowAway(direction: direction, calm: calm) }
-    }
-
-    @objc private func toggleBehindWindows() {
-        behindWindows.toggle()
-        Preferences.behindWindows = behindWindows
-        for snow in screens {
-            snow.window.behindWindows = behindWindows
-            if behindWindows { snow.dropWindowSnow() }
-        }
-    }
-
-    @objc private func toggleScreenshots() {
-        Preferences.showInScreenshots.toggle()
-        for snow in screens {
-            snow.window.showsInScreenshots = Preferences.showInScreenshots
-            snow.dock.window.showsInScreenshots = Preferences.showInScreenshots
-        }
-    }
-
-    @objc private func toggleOpenAtLogin() {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
-        } catch {
-            NSLog("Snowhush: login item change failed: \(error)")
-        }
-    }
-
-    private func updateStatusIcon() {
-        statusItem.button?.appearsDisabled = snowfall == .off
     }
 
     // MARK: - System
@@ -264,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, SPUSta
     }
 
     private func updateActivity() {
-        let awake = !screensAsleep && !screenLocked && !sessionInactive
+        let awake = !paused && !screensAsleep && !screenLocked && !sessionInactive
         for snow in screens {
             snow.setActive(awake && snow.window.occlusionState.contains(.visible))
         }

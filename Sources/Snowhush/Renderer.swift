@@ -21,6 +21,8 @@ enum RendererError: Error {
 }
 
 final class Renderer: NSObject, MTKViewDelegate {
+    var prepareWorkshop: () -> Void = {}
+    var drawWorkshop: (Float, SIMD2<Float>) -> Void = { _, _ in }
     var cursorLocation: () -> SIMD2<Float> = { SIMD2(-10_000, -10_000) }
     var windowSurfaces: (CFTimeInterval) -> WindowUpdate? = { _ in nil }
     /// Frames per second while the snow is being disturbed: the display's highest rate, up to 120 on ProMotion screens.
@@ -89,7 +91,7 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        let dt = lastTime > 0 ? Float(min(now - lastTime, 0.05)) : 1.0 / 60
+        let dt = lastTime > 0 ? Float(max(0.001, min(now - lastTime, 0.05))) : 1.0 / 60
         lastTime = now
 
         ambient = sceneLight(now)
@@ -97,7 +99,10 @@ final class Renderer: NSObject, MTKViewDelegate {
             simulation.updateWindows(update.surfaces, interval: update.interval, parked: update.parked, elsewhere: update.elsewhere, sliding: update.sliding)
             if update.slideVelocity != 0 { simulation.spaceSlid(velocity: update.slideVelocity) }
         }
-        let changed = simulation.step(dt: dt, cursor: cursorLocation())
+        let cursor = cursorLocation()
+        prepareWorkshop()
+        let changed = simulation.step(dt: dt, cursor: cursor)
+        drawWorkshop(dt, cursor)
         let fastest = budget == .full ? interactiveFrameRate : min(60, interactiveFrameRate)
         // 24 only where it divides the display's rate evenly; elsewhere it would judder.
         let calm = budget == .saver && interactiveFrameRate % 24 == 0 ? 24 : 30

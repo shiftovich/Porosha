@@ -7,6 +7,8 @@ final class ScreenSnow {
     let window: OverlayWindow
     let dock: DockOverlay
     let simulation: SnowSimulation
+    private let sculptures: SculptureView
+    var workshop: SnowWorkshop { sculptures.workshop }
     private let view: MTKView
     private let renderer: Renderer
     private let tracker = WindowTracker()
@@ -21,12 +23,12 @@ final class ScreenSnow {
             snowfall: Preferences.snowfall
         )
         simulation.thaws = Preferences.meltSnow
-        simulation.accumulates = Preferences.accumulate
+        simulation.primingSnow()
         let renderer: Renderer
         do {
             renderer = try Renderer(device: device, pixelFormat: .bgra8Unorm, simulation: simulation)
         } catch {
-            NSLog("Snowhush: Metal setup failed: \(error)")
+            NSLog("Porosha: Metal setup failed: \(error)")
             return nil
         }
         self.displayID = displayID
@@ -34,28 +36,33 @@ final class ScreenSnow {
         self.simulation = simulation
         self.renderer = renderer
         window = OverlayWindow(screen: screen)
-        window.behindWindows = Preferences.behindWindows
-        window.showsInScreenshots = Preferences.showInScreenshots
         dock = DockOverlay(screen: screen, device: device)
-        dock.window.showsInScreenshots = Preferences.showInScreenshots
         renderer.dockOverlay = dock
         view = Self.makeView(device: device, size: screen.frame.size)
 
+        let workshop = SnowWorkshop(simulation)
+        sculptures = SculptureView(frame: view.bounds, workshop: workshop)
+        renderer.prepareWorkshop = { [weak sculptures] in sculptures?.prepare() }
+        renderer.drawWorkshop = { [weak sculptures] dt, cursor in sculptures?.present(dt, cursor: cursor) }
         renderer.cursorLocation = { [unowned window] in
             let mouse = NSEvent.mouseLocation
             return SIMD2(Float(mouse.x - window.frame.minX), Float(mouse.y - window.frame.minY))
         }
         renderer.windowSurfaces = { [unowned self] now in
-            snowOnWindows() && !window.behindWindows ? tracker.poll(now: now, eager: NSEvent.pressedMouseButtons != 0) : nil
+            snowOnWindows() ? tracker.poll(now: now, eager: NSEvent.pressedMouseButtons != 0) : nil
         }
         renderer.sceneLight = { [unowned self] now in
-            light.update(screen: self.screen, now: now)
+            light.update(now: now)
             return (light.light, light.shadowTint)
         }
         renderer.interactiveFrameRate = Self.interactiveFrameRate(of: screen)
         measure()
         view.delegate = renderer
-        window.contentView = view
+        let content = NSView(frame: view.bounds)
+        content.wantsLayer = true
+        content.addSubview(view)
+        content.addSubview(sculptures, positioned: .above, relativeTo: view)
+        window.contentView = content
         window.orderFrontRegardless()
     }
 
@@ -80,6 +87,7 @@ final class ScreenSnow {
     }
 
     func setActive(_ active: Bool) {
+        if !active { sculptures.stop() }
         guard view.isPaused == active else { return }
         view.isPaused = !active
         if active { renderer.resetClock() }
@@ -94,12 +102,23 @@ final class ScreenSnow {
         simulation.spaceChanged()
         light.invalidate()
         watchWindows()
-        window.holdInPlace()
-        dock.window.holdInPlace()
+        sculptures.stop()
     }
 
     func watchWindows() {
         tracker.watchClosely(now: CACurrentMediaTime())
+    }
+
+    func setHidden(_ hidden: Bool) {
+        if hidden {
+            setActive(false)
+            window.orderOut(nil)
+            dock.window.orderOut(nil)
+        } else {
+            dock.window.orderFrontRegardless()
+            window.orderFrontRegardless()
+            setActive(true)
+        }
     }
 
     func close() {
@@ -115,6 +134,7 @@ final class ScreenSnow {
         let frame = screen.frame
         tracker.screen = CGRect(x: frame.minX, y: primaryHeight - frame.maxY, width: frame.width, height: frame.height)
         tracker.menuBarHeight = frame.maxY - screen.visibleFrame.maxY
+        workshop.topInset = Float(tracker.menuBarHeight)
         tracker.reset()
         let others = NSScreen.screens.map(\.frame).filter { $0 != frame && $0.maxY > frame.minY && $0.minY < frame.maxY }
         simulation.walls = (
