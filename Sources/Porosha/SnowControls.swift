@@ -2,9 +2,29 @@ import SwiftUI
 
 final class SnowSettings: ObservableObject {
     @Published var paused = false
-    @Published var intensity = Preferences.snowfall
-    @Published var thaws = Preferences.meltSnow
-    @Published var onWindows = Preferences.snowOnWindows
+    @Published var fullScreen = false
+    @Published var intensity: Snowfall {
+        didSet { defaults.set(intensity.rawValue, forKey: "intensity") }
+    }
+    @Published var thaws: Bool {
+        didSet { defaults.set(thaws, forKey: "thaws") }
+    }
+    @Published var onWindows: Bool {
+        didSet { defaults.set(onWindows, forKey: "onWindows") }
+    }
+    @Published var wind: Double {
+        didSet { defaults.set(wind, forKey: "wind") }
+    }
+
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let level = Snowfall(rawValue: defaults.string(forKey: "intensity") ?? "") ?? .steady
+        intensity = level == .off ? .steady : level
+        thaws = defaults.object(forKey: "thaws") as? Bool ?? true
+        onWindows = defaults.object(forKey: "onWindows") as? Bool ?? true
+        wind = max(-1, min(1, defaults.double(forKey: "wind")))
+    }
 }
 
 struct SnowControls: View {
@@ -22,13 +42,20 @@ struct SnowControls: View {
                     creationButton("Скатать снежок", isSnowman: false, action: makeBall)
                     creationButton("Слепить снеговика", isSnowman: true, action: makeSnowman)
                 }
-                .disabled(settings.paused)
-                Text("Зажми **⌥** и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
-                    .font(.callout)
-                    .lineSpacing(2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityLabel("Зажми Option и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
+                .disabled(settings.paused || settings.fullScreen)
+                Group {
+                    if settings.fullScreen {
+                        Text("Снег скрыт в полноэкранном режиме. Вернись на рабочий стол, чтобы слепить снежок или снеговика.")
+                    } else {
+                        Text("Зажми **⌥** и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
+                            .accessibilityLabel("Зажми Option и тяни по сугробу или перетаскивай фигуры. Поставь три снежка друг на друга, и получится снеговик.")
+                            .help("Дождись пунктирного кружка под указателем и начни тянуть.")
+                    }
+                }
+                .font(.callout)
+                .lineSpacing(2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.horizontal, 17)
             .padding(.vertical, 14)
@@ -37,6 +64,22 @@ struct SnowControls: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Text("Сила снегопада").fontWeight(.medium)
                     intensityPicker
+                }
+                HStack(spacing: 10) {
+                    Text("Ветер")
+                    Image(systemName: "arrow.left").foregroundStyle(.secondary)
+                    Slider(value: $settings.wind, in: -1...1, step: 0.05)
+                        .controlSize(.small)
+                        .accessibilityLabel("Направление и сила ветра")
+                        .accessibilityValue(windLabel)
+                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                    Button { settings.wind = 0 } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(abs(settings.wind) < 0.001)
+                    .help("Вернуть лёгкий переменный ветер")
+                    .accessibilityLabel("Сбросить ветер")
                 }
                 Toggle("Снег на окнах", isOn: $settings.onWindows)
                     .help("Снег копится на верхних краях окон и осыпается при движении.")
@@ -62,6 +105,12 @@ struct SnowControls: View {
         }
         .frame(width: 344)
         .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var windLabel: String {
+        let strength = Int((abs(settings.wind) * 100).rounded())
+        if strength == 0 { return "Переменный" }
+        return (settings.wind < 0 ? "Влево " : "Вправо ") + String(strength) + "%"
     }
 
     private var header: some View {

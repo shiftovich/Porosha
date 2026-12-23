@@ -12,6 +12,15 @@ final class SnowFigure {
     var offset: Float = 0
     var hidden = false
     var angle: Float = 0
+    var age: Float = 0
+    var stackAge: Float = 10
+    var landingAge: Float = 10
+    var landingStrength: Float = 0
+    var tilt: Float = 0
+    fileprivate var tiltSpeed: Float = 0
+    fileprivate var carrierSpeed: Float = 0
+    fileprivate var cruise: Float = 0
+    fileprivate var rebound = false
     var radius: Float { radii[0] }
     var isSnowman: Bool { radii.count == 3 }
 
@@ -34,7 +43,9 @@ final class SnowFigure {
 
     func contains(_ point: SIMD2<Float>) -> Bool {
         guard !hidden else { return false }
-        let p = point - base
+        let delta = point - base
+        let p = SIMD2(delta.x * cos(tilt) + delta.y * sin(tilt),
+                      delta.y * cos(tilt) - delta.x * sin(tilt))
         if isSnowman && abs(p.x) < radii[2] * 1.28 && p.y > centers[2] && p.y < height { return true }
         for (y, r) in zip(centers, radii) {
             if simd_length_squared(p - SIMD2(0,y)) <= (r + 4) * (r + 4) { return true }
@@ -118,6 +129,7 @@ final class SnowWorkshop {
         let i = bed.clampedIndex(at: x)
         _ = scoop(bed, x: x, reach: margin, budget: 540)
         let figure = make(Point(x, bed.surface(i) + 1), radii)
+        figure.stackAge = 0
         figure.stand(on: bed, at: i)
         simulation.sparkle(at: figure.base + Point(0, 9), count: snowman ? 32 : 15)
         return figure
@@ -185,6 +197,9 @@ final class SnowWorkshop {
         held = f
         f.support = nil
         f.velocity = .zero
+        f.carrierSpeed = 0
+        f.cruise = 0
+        f.rebound = false
         dragVelocity = .zero
         lastPoint = point
         lastTime = time
@@ -217,7 +232,7 @@ final class SnowWorkshop {
                 pos.y = max(0, source.surface(source.clampedIndex(at: point.x)) - 1)
                 f.angle -= delta.x / f.radius
                 rolling = true
-            } else if rolling {
+            } else if rolling && distance > 0.15 {
                 grip = Point(0, f.radius)
                 pos = point - grip
                 rolling = false
@@ -253,12 +268,22 @@ final class SnowWorkshop {
         if let onto = target, candidate(for: f, pointer: lastPoint) === onto {
             onto.radii = onto.combined(with: f)
             onto.angle = 0
+            onto.stackAge = 0
+            onto.cruise = 0
+            onto.rebound = false
+            onto.velocity = .zero
+            onto.tiltSpeed += min(1.2, max(-1.2, -dragVelocity.x * 0.0015))
             onto.base.x = clamp(onto.base.x, margin: onto.margin)
             if let support = onto.support { onto.offset = onto.base.x - support.origin.x }
             figures.removeAll { $0 === f }
             simulation.sparkle(at: onto.base + Point(0, onto.height * 0.56), count: onto.isSnowman ? 40 : 15)
         } else {
-            if toss && !rolling && time - lastTime < 0.08 && f.radii.count == 1 && simd_length(dragVelocity) > 330 {
+            // The bottom of a figure, rather than the point where it was
+            // grabbed, decides whether a placement is close enough to a sill.
+            if let support = placement(for: f), rolling || !toss || f.radii.count > 1
+                || time - lastTime > 0.075 || simd_length(dragVelocity) < 450 {
+                f.stand(on: support.bed, at: support.i)
+            } else if toss && !rolling && time - lastTime < 0.08 && f.radii.count == 1 && simd_length(dragVelocity) > 330 {
                 f.velocity = simd_clamp(dragVelocity * 0.62, Point(-860,-780), Point(860,680))
             }
             simulation.sparkle(at: f.base + Point(0,3), count: 6)
@@ -267,6 +292,21 @@ final class SnowWorkshop {
         target = nil
         simulation.shaping = false
         rolling = false
+    }
+
+    private func placement(for f: SnowFigure) -> (bed: SnowLayer, i: Int)? {
+        var closest: (SnowLayer, Int)?
+        var distance: Float = 10
+        for layer in simulation.snowBeds {
+            guard let i = layer.index(at: f.base.x), layer.visible[i] else { continue }
+            let surface = layer.surface(i)
+            let gap = abs(f.base.y - surface)
+            if gap < distance && surface + f.height <= ceiling {
+                closest = (layer, i)
+                distance = gap
+            }
+        }
+        return closest
     }
 
     func breakApart(_ f: SnowFigure) {
@@ -293,55 +333,128 @@ final class SnowWorkshop {
     }
 
     func step(_ dt: Float) {
-        guard !figures.isEmpty else { return }
+        guard !figures.isEmpty, dt.isFinite, dt > 0 else { return }
         let beds = simulation.snowBeds
-        defer { if let held { target = candidate(for: held, pointer: lastPoint) } }
-        for f in figures where f !== held {
-            if let surface = f.support {
-                let x = surface.origin.x + f.offset
-                if beds.contains(where: { $0 === surface }), let i = surface.index(at: x),
-                   abs(x - clamp(x, margin: f.margin)) < 0.5, surface.surface(i) + f.height < ceiling {
+        let elapsed = min(0.1, dt)
+        let steps = max(1, Int(ceil(elapsed * 120)))
+        let h = elapsed / Float(steps)
+        for f in figures {
+            f.age += elapsed
+            f.stackAge += elapsed
+            if f !== held, let bed = f.support {
+                let active = beds.contains { $0 === bed }
+                let x = bed.origin.x + f.offset
+                if active && bed.index(at: x) != nil && abs(x - clamp(x, margin: f.margin)) < 0.5 {
+                    // The whole stack rides the ledge. Its centre of gravity
+                    // lags the feet when the window starts and stops moving.
+                    let dx = x - f.base.x
+                    let measured = min(1400, max(-1400, dx / elapsed))
+                    let change = (measured - f.carrierSpeed) * (1 - exp(-elapsed * 22))
+                    f.carrierSpeed += change
+                    if f.radii.count > 1 { f.tiltSpeed += change * 0.007 }
                     f.base.x = x
-                    f.stand(on: surface, at: i)
-                    f.hidden = !surface.visible[i]
-                    continue
+                } else {
+                    let inherited = min(320, max(-320, f.carrierSpeed * 0.45))
+                    detach(f, speed: inherited + f.cruise)
                 }
-                f.hidden = false
-                f.support = nil
             }
-
-            // A free ball rolls when tossed, loses speed in the air and lands on
-            // the highest visible sill crossed. A snowman drops feet first.
-            let previous = f.base
-            f.velocity.y = max(-1250, f.velocity.y - dt * 1490)
-            f.velocity.x *= exp(-dt * 1.6)
-            f.base += f.velocity * dt
-            let x = clamp(f.base.x, margin: f.margin)
-            if x != f.base.x { f.velocity.x *= -0.45; f.base.x = x }
-            if f.base.y + f.height > ceiling {
-                f.base.y = max(0, ceiling - f.height)
-                f.velocity.y = min(0, f.velocity.y)
-            }
-            if f.radii.count == 1 { f.angle -= (f.base.x - previous.x) / f.radius }
-            guard f.velocity.y <= 0 else { continue }
-            if f.base.y <= 0, let ground = beds.first, ground.surface(ground.clampedIndex(at: x)) + f.height > ceiling {
-                // On a very small display or a transiently tall drift, stay reachable.
-                f.base.y = max(0, ceiling - f.height)
-                f.velocity = .zero
-                continue
-            }
-            var highest: (bed: SnowLayer, index: Int, surface: Float)?
-            for bed in beds {
-                guard let i = bed.index(at: x), bed.visible[i] else { continue }
-                let y = bed.surface(i)
-                guard f.base.y <= y + 0.5 && (!bed.opensAtEdges || previous.y >= bed.floor(i) - 3),
-                      y > (highest?.surface ?? -.infinity), y + f.height <= ceiling else { continue }
-                highest = (bed, i, y)
-            }
-            if let surface = highest {
-                if f.velocity.y < -150 { simulation.sparkle(at: Point(x,surface.surface), count: 10) }
-                f.stand(on: surface.bed, at: surface.index)
+            for _ in 0..<steps {
+                f.landingAge += h
+                if f.radii.count > 1 {
+                    f.tiltSpeed += (-174 * f.tilt - 12 * f.tiltSpeed) * h
+                    f.tilt = max(-0.15, min(0.15, f.tilt + f.tiltSpeed * h))
+                    if abs(f.tilt) >= 0.15 { f.tiltSpeed *= 0.2 }
+                }
+                if f === held { continue }
+                if let bed = f.support, travel(f, on: bed, dt: h) { continue }
+                freeFall(f, beds: beds, dt: h)
             }
         }
+        if let held { target = candidate(for: held, pointer: lastPoint) }
+    }
+
+    private func detach(_ f: SnowFigure, speed: Float) {
+        f.velocity = Point(speed, 0)
+        f.cruise = 0
+        f.carrierSpeed = 0
+        f.hidden = false
+        f.support = nil
+        f.rebound = false
+    }
+
+    /// Roll until friction stops the ball, or until its centre passes the edge.
+    /// Fresh powder absorbs more energy than a bare sill.
+    private func travel(_ f: SnowFigure, on bed: SnowLayer, dt: Float) -> Bool {
+        if abs(f.cruise) > 0 {
+            let old = f.cruise
+            let depth = bed.heights[bed.clampedIndex(at: f.base.x)]
+            let braking = 440 + min(12, depth) * 26
+            let speed = max(0, abs(old) - braking * dt)
+            f.cruise = old > 0 ? speed : -speed
+            let x = f.base.x + (old + f.cruise) * dt * 0.5
+            let bounded = clamp(x, margin: f.margin)
+            if bounded != x { f.cruise *= -0.3 }
+            f.angle -= (bounded - f.base.x) / f.radius
+            f.base.x = bounded
+        }
+        guard let i = bed.index(at: f.base.x), bed.surface(i) + f.height <= ceiling else {
+            detach(f, speed: f.cruise)
+            return false
+        }
+        f.stand(on: bed, at: i)
+        f.hidden = !bed.visible[i]
+        return true
+    }
+
+    private func freeFall(_ f: SnowFigure, beds: [SnowLayer], dt: Float) {
+        let previous = f.base
+        let before = f.velocity
+        f.velocity.y = max(-1250, f.velocity.y - dt * 1490)
+        f.velocity.x *= exp(-dt * 0.95)
+        f.base += (before + f.velocity) * (dt * 0.5)
+        let x = clamp(f.base.x, margin: f.margin)
+        if x != f.base.x { f.velocity.x *= -0.45; f.base.x = x }
+        if f.base.y + f.height > ceiling {
+            f.base.y = max(0, ceiling - f.height)
+            f.velocity.y = min(0, f.velocity.y)
+        }
+        if f.radii.count == 1 { f.angle -= (f.base.x - previous.x) / f.radius }
+        guard f.velocity.y <= 0 else { return }
+        var highest: (bed: SnowLayer, index: Int, surface: Float)?
+        for bed in beds {
+            guard let i = bed.index(at: x), bed.visible[i] else { continue }
+            let y = bed.surface(i)
+            guard f.base.y <= y && (!bed.opensAtEdges || previous.y >= bed.floor(i) - 3),
+                  y > (highest?.surface ?? -.infinity), y + f.height <= ceiling else { continue }
+            highest = (bed, i, y)
+        }
+        guard let surface = highest else {
+            // Keep the figure reachable even if a display becomes too small.
+            if f.base.y <= 0 { f.base.y = 0; f.velocity = .zero }
+            return
+        }
+        let impact = -f.velocity.y
+        if impact > 80 {
+            f.landingAge = 0
+            f.landingStrength = min(1, impact / 700)
+            simulation.sparkle(at: Point(x,surface.surface), count: 4 + Int(14 * f.landingStrength))
+        }
+        let depth = min(15, surface.bed.heights[surface.index])
+        if f.radii.count == 1 {
+            if !f.rebound && impact > 300 && ceiling - surface.surface - f.height > 5 {
+                // One short, soft rebound. A snowball compresses on impact.
+                f.rebound = true
+                f.base.y = surface.surface
+                f.velocity.y = min(190, impact * (0.235 - depth * 0.007))
+                f.velocity.x *= 0.82
+                return
+            }
+            f.cruise = f.velocity.x * (0.74 - depth * 0.02)
+        } else if impact > 110 {
+            let direction: Float = f.id.isMultiple(of: 2) ? 1 : -1
+            f.tiltSpeed += direction * f.landingStrength * 1.15
+        }
+        f.rebound = false
+        f.stand(on: surface.bed, at: surface.index)
     }
 }

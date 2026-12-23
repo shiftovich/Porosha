@@ -15,7 +15,7 @@ enum WorkshopTests {
 
     private static func tick(_ w: SnowWorkshop, frames: Int = 1) {
         for _ in 0..<frames {
-            _ = w.simulation.step(dt: 1.0 / 60, cursor: Point(-1000, -1000))
+            w.simulation.step(dt: 1.0 / 60, cursor: Point(-1000, -1000))
             w.step(1.0 / 60)
         }
     }
@@ -67,13 +67,17 @@ enum WorkshopTests {
     private static func stack() {
         let w = scene()
         let bottom = w.quick(false)
+        precondition(bottom.stackAge == 0 && bottom.age == 0)
         for count in 2...3 {
+            tick(w, frames: 6)
+            precondition(bottom.stackAge > 0 && bottom.age >= bottom.stackAge)
             let incoming = w.quick(false)
             precondition(w.begin(center(incoming), time: 1))
             w.drag(bottom.base + Point(0, bottom.height + incoming.radius), time: 1.2)
             precondition(w.target === bottom)
             w.end(time: 1.21)
             precondition(w.figures.count == 1 && w.figures[0] === bottom)
+            precondition(bottom.stackAge == 0)
             precondition(bottom.radii.count == count && bottom.isSnowman == (count == 3))
             for i in 1..<count { precondition(bottom.radii[i-1] > bottom.radii[i] && bottom.radii[i] > 0) }
         }
@@ -85,9 +89,9 @@ enum WorkshopTests {
         precondition(w.figures.count == 2 && bottom.radii.count == 3)
     }
 
-    private static func ledge(blockers: [CGRect] = []) -> WindowSurface {
-        WindowSurface(id: 1, frame: CGRect(x: 60, y: 90, width: 680, height: 120),
-                      blockers: blockers, cornerRadius: 16, cornerExponent: 2.5, isDock: false)
+    private static func ledge(dx: CGFloat = 0, blockers: [CGRect] = []) -> WindowSurface {
+        WindowSurface(id: 1, frame: CGRect(x: 60 + dx, y: 90, width: 680, height: 120),
+                      blockers: blockers, isDock: false)
     }
 
     private static func tossAndLand() {
@@ -107,12 +111,61 @@ enum WorkshopTests {
         tick(w, frames: 100)
         precondition(f.support === bed && abs(f.base.y - 210) < 1)
         let x = f.base.x
-        sim.updateWindows([ledge().shifted(by: 8)], interval: 0.1)
+        sim.updateWindows([ledge(dx: 8)], interval: 0.1)
         tick(w)
         precondition(abs(f.base.x - x - 8) < 0.1 && f.support === bed)
         sim.updateWindows([], interval: 0.05)
         tick(w, frames: 80)
         precondition(f.support === sim.snowBeds.first && f.base.y < 1)
+    }
+
+    private static func reboundAndBrake() {
+        let w = scene()
+        let ball = w.quick(false)
+        precondition(w.begin(center(ball), time: 0))
+        w.drag(Point(120, 300), time: 1)
+        w.drag(Point(180, 300), time: 1.08)
+        w.end(time: 1.085)
+        precondition(ball.velocity.x > 150 && ball.support == nil)
+        var rises = 0
+        var lastSpeed = ball.velocity.y
+        for _ in 0..<90 {
+            tick(w)
+            if ball.velocity.y > 0 && lastSpeed <= 0 { rises += 1 }
+            lastSpeed = ball.velocity.y
+            if ball.support != nil { break }
+        }
+        precondition(rises == 1 && ball.support === w.simulation.snowBeds.first)
+        let x = ball.base.x, angle = ball.angle
+        tick(w, frames: 30)
+        precondition(ball.base.x > x + 2 && ball.angle < angle)
+        let resting = ball.base.x
+        tick(w, frames: 25)
+        precondition(ball.base.x == resting)
+    }
+
+    private static func rideAndLean() {
+        let w = scene()
+        w.simulation.updateWindows([ledge()], interval: 0.1)
+        let snowman = w.quick(true)
+        precondition(w.begin(center(snowman), time: 0))
+        w.drag(Point(350, 210 + snowman.radius - 4), time: 1)
+        w.end(time: 1.2)
+        tick(w, frames: 3)
+        precondition(snowman.support === w.simulation.snowBeds[1])
+        w.simulation.updateWindows([ledge(dx: 48)], interval: 0.05)
+        tick(w)
+        precondition(abs(snowman.base.x - 398) < 1 && snowman.tilt > 0 && snowman.tilt <= 0.15)
+        tick(w, frames: 90)
+        precondition(abs(snowman.tilt) < 0.001)
+        w.simulation.updateWindows([], interval: 0.1)
+        for _ in 0..<60 {
+            tick(w)
+            precondition(snowman.velocity.y <= 0)
+            if snowman.support === w.simulation.snowBeds.first { break }
+        }
+        precondition(snowman.support === w.simulation.snowBeds.first)
+        precondition(snowman.landingAge < 0.04 && snowman.landingStrength > 0.5)
     }
 
     private static func maskedSnow() {
@@ -177,10 +230,12 @@ enum WorkshopTests {
         boundaries()
         stack()
         tossAndLand()
+        reboundAndBrake()
+        rideAndLean()
         maskedSnow()
         cancelAndClear()
         crumble()
         limit()
-        print("8 проверок лепки и движения фигур пройдены.")
+        print("10 проверок лепки и движения фигур пройдены.")
     }
 }

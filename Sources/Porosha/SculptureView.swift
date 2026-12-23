@@ -1,6 +1,6 @@
 import AppKit
 
-/// A transparent sibling of the Metal view. Static figures reuse their textures.
+/// A transparent layer above the falling snow. Static figures reuse their textures.
 final class SculptureView: NSView {
     private final class Stamp {
         let layer = CALayer()
@@ -8,28 +8,60 @@ final class SculptureView: NSView {
         var scale: CGFloat = 0
         var anchor: CGPoint = .zero
 
-        func layout(_ f: SnowFigure, scale: CGFloat, lifted: Bool) {
+        private var pose = -1
+        private var waveStart: Float = -10
+        private var nearby = false
+
+        private func expression(_ f: SnowFigure, cursor: XY, calm: Bool) -> Int {
+            guard f.isSnowman && !calm else { return 0 }
+            let head = f.base + XY(0, f.centers[2])
+            let d = cursor - head
+            let range: Float = nearby ? 108 : 78
+            let close = d.x*d.x + d.y*d.y < range*range
+            if close && !nearby && f.stackAge > 1.5 && f.age - waveStart > 3 {
+                waveStart = f.age
+            }
+            nearby = close
+            if f.stackAge < 0.32 { return 14 + min(3, Int(f.stackAge / 0.08)) }
+            let t = min(f.stackAge - 0.32, f.age - waveStart)
+            if t < 0.9 { return 1 + min(11, Int(t / 0.075)) }
+            let blink = (f.age + Float(f.id) * 0.71).truncatingRemainder(dividingBy: 4.3)
+            return blink < 0.12 ? 13 : 0
+        }
+
+        func layout(_ f: SnowFigure, scale: CGFloat, lifted: Bool, cursor: XY, calm: Bool) {
             layer.isHidden = f.hidden
             guard !f.hidden else { return }
-            // Round while rolling to keep a small growth step from re-rasterizing the ball.
             let radii = f.radii.map { (CGFloat($0) * 2).rounded() * 0.5 }
-            let fresh = self.radii != radii || self.scale != scale
-            if fresh {
-                let art = SculptureArt.render(radii: radii, variant: f.id, scale: scale)
+            let expression = expression(f, cursor: cursor, calm: calm)
+            let single = radii.count == 1
+            let pivot = single ? radii[0] : 0
+            if self.radii != radii || self.scale != scale || pose != expression {
+                let art = SculptureArt.render(radii: radii, variant: f.id, scale: scale, pose: expression)
+                pose = expression
                 self.radii = radii
                 self.scale = scale
                 layer.contents = art.image
                 anchor = art.anchor
                 let size = CGSize(width: CGFloat(art.image.width) / scale, height: CGFloat(art.image.height) / scale)
                 layer.bounds = CGRect(origin: .zero, size: size)
-                layer.anchorPoint = CGPoint(x: anchor.x / size.width, y: (anchor.y + radii[0]) / size.height)
+                layer.anchorPoint = CGPoint(x: anchor.x / size.width, y: (anchor.y + pivot) / size.height)
                 layer.contentsScale = scale
             }
-            let point = CGPoint(x: CGFloat(f.base.x), y: CGFloat(f.base.y) + radii[0])
+            var squash: CGFloat = 0
+            if !calm && !lifted {
+                if f.landingAge < 0.32 {
+                    squash += CGFloat(0.14 * f.landingStrength * sin(f.landingAge * 32) * exp(-f.landingAge * 10))
+                }
+                if f.stackAge < 0.34 {
+                    squash += CGFloat(0.09 * cos(f.stackAge * 24) * exp(-f.stackAge * 9))
+                }
+            }
+            let point = CGPoint(x: CGFloat(f.base.x), y: CGFloat(f.base.y) + pivot * (1 - squash))
             if layer.position != point { layer.position = point }
             layer.zPosition = lifted ? 4 : 1
-            let rotation = CGFloat(f.angle.truncatingRemainder(dividingBy: 2 * .pi))
-            layer.setAffineTransform(CGAffineTransform(rotationAngle: rotation))
+            let rotation = calm ? 0 : CGFloat(single ? f.angle : f.tilt)
+            layer.setAffineTransform(CGAffineTransform(scaleX: 1 + squash * 0.58, y: 1 - squash).rotated(by: rotation))
         }
     }
 
@@ -135,7 +167,7 @@ final class SculptureView: NSView {
                 stamps[f.id] = stamp
                 scene.addSublayer(stamp.layer)
             }
-            stamp.layout(f, scale: scale, lifted: f === workshop.held)
+            stamp.layout(f, scale: scale, lifted: f === workshop.held, cursor: cursor, calm: workshop.simulation.reduceMotion)
         }
         if let target = workshop.target {
             mark(x: target.base.x, y: target.base.y + target.height, radius: target.radii.last! + 6)

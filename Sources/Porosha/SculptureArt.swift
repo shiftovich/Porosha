@@ -3,16 +3,16 @@ import Foundation
 
 /// Cached by the overlay. The origin is the point of contact with the drift, in y-up screen coordinates.
 enum SculptureArt {
-    static func render(radii: [CGFloat], variant: Int, scale: CGFloat) -> (image: CGImage, anchor: CGPoint) {
+    static func render(radii: [CGFloat], variant: Int, scale: CGFloat, pose: Int = 0) -> (image: CGImage, anchor: CGPoint) {
         let r = radii.prefix(3).map { min(40, max(1, $0)) }
         let base = r.first ?? 1
         var y = [base]
         for i in r.indices.dropFirst() { y.append(y[i - 1] + 0.87 * (r[i - 1] + r[i])) }
         let complete = r.count == 3
         let head = r.last ?? 1
-        let margin = complete ? max(base * 1.26, r[1] * 2.15, head * 1.65) : base * 1.25
+        let margin = complete ? max(base * 1.26, r[1] * 2.44, head * 1.85) : base * 1.25
         let anchor = CGPoint(x: ceil(margin + 2), y: ceil(base * 0.23 + 1))
-        let size = CGSize(width: anchor.x * 2, height: ceil(anchor.y + y.last! + head * (complete ? 2.28 : 1.08) + 1))
+        let size = CGSize(width: anchor.x * 2, height: ceil(anchor.y + y.last! + head * (complete ? 2.42 : 1.08) + 2))
         let density = min(max(scale, 1), 4)
         let c = CGContext(data: nil, width: Int(ceil(size.width * density)), height: Int(ceil(size.height * density)),
                           bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -22,25 +22,66 @@ enum SculptureArt {
         c.setLineJoin(.round)
         c.setLineCap(.round)
         let style = Int(variant.magnitude % 6)
-        let ink = Brush(c: c, style: style)
+        let ink = Brush(c: c, style: style, motion: Gesture(pose: pose))
         if complete { ink.arms(at: y[1], radius: r[1]) }
         for i in r.indices {
+            c.saveGState()
+            if i == 2 { ink.tilt(at: y[2], radius: head) }
             ink.ball(at: y[i], radius: r[i], over: i == 0 ? nil : r[i-1], seed: variant &+ i)
+            c.restoreGState()
         }
         if complete {
             ink.buttons(at: y[1], radius: r[1])
-            ink.scarf(at: y[2] - 0.8 * head, radius: head * 0.65 + r[1] * 0.35)
+            if pose != 14 {
+                ink.scarf(at: y[2] - 0.8 * head, radius: head * 0.65 + r[1] * 0.35)
+            }
+            ink.tilt(at: y[2], radius: head)
             c.translateBy(x: 0, y: y[2])
             c.scaleBy(x: head, y: head)
-            ink.face()
-            ink.hat()
+            if pose != 14 { ink.face() }
+            if pose != 14 && pose != 15 { ink.hat() }
         }
         return (c.makeImage()!, anchor)
+    }
+
+    /// One motion cycle at ~13 poses per second. Joint angles are in radians.
+    /// Cycle 1...12 greets, 13 blinks, 14...17 dress the stack from the neck up.
+    private struct Gesture {
+        let id: Int
+        let lift, swing, nod, flutter, capTilt: CGFloat
+        var blink: Bool { id == 2 || id == 13 || id == 17 }
+        var reach: CGFloat { id == 14 ? 0 : id == 15 ? 0.5 : id == 16 ? 0.91 : 1 }
+
+        init(pose: Int) {
+            id = pose
+            // A small dip precedes the lift. The elbow leads the wrist and hat.
+            let i = (1...12).contains(pose) ? pose : 0
+            let elbow: [CGFloat] = [0, -0.08, 0.23, 0.73, 1, 1, 0.96, 1, 1, 0.95, 0.75, 0.37, 0.06]
+            let wrist: [CGFloat] = [0, -0.1, -0.18, 0.03, 0.45, 0.03, -0.47, -0.05, 0.45, 0.08, -0.38, -0.13, 0]
+            let head: [CGFloat] = [0, -0.03, 0.01, 0.06, 0.13, 0.14, 0.08, 0.09, 0.14, 0.13, 0.09, 0.04, 0]
+            let cloth: [CGFloat] = [0, -0.02, 0.06, 0.28, 0.61, 0.93, 0.84, 0.52, 0.47, 0.82, 0.74, 0.42, 0.14]
+            lift = elbow[i]
+            swing = wrist[i]
+            nod = head[i]
+            flutter = pose == 15 ? 1.06 : pose == 16 ? 0.66 : pose == 17 ? 0.28 : cloth[i]
+            capTilt = head[max(0, i - 1)] * 0.48 - swing * 0.092
+        }
     }
 
     private struct Brush {
         let c: CGContext
         let style: Int
+        let motion: Gesture
+        var direction: CGFloat { style.isMultiple(of: 2) ? 1 : -1 }
+
+        /// Rotate the entire snow head, face and hat around the neck.
+        func tilt(at y: CGFloat, radius r: CGFloat) {
+            let neck = y - r * 0.76
+            c.translateBy(x: 0, y: neck)
+            c.rotate(by: direction * motion.nod)
+            c.translateBy(x: 0, y: -neck)
+        }
+
         var palette: (bright: Int, wool: Int, dark: Int) {
             switch style % 3 {
             case 0: (0xFF7560, 0xEA3142, 0x9C1940)
@@ -130,26 +171,59 @@ enum SculptureArt {
         }
 
         func arms(at y: CGFloat, radius r: CGFloat) {
+            guard motion.reach > 0 else { return }
             for sign: CGFloat in [-1,1] {
                 c.saveGState()
                 c.translateBy(x: 0, y: y)
                 c.scaleBy(x: sign*r, y: r)
-                let up = sign == (style % 2 == 0 ? 1 : -1)
+                let up = sign == direction
+                let upper = up ? 0.24 + motion.lift * 0.45 : -0.26 + motion.lift * 0.12
+                let lower = up ? 0.62 + motion.lift * 0.68 + motion.swing * 0.66 : 0.08 + 0.16 * motion.flutter
+                let elbow = pt(0.74 + cos(upper)*0.54, 0.04 + sin(upper)*0.54)
+                let wrist = pt(elbow.x + cos(lower)*0.45, elbow.y + sin(lower)*0.45)
+                // The branches spring out of the middle ball during assembly.
+                c.translateBy(x: 0.52, y: 0)
+                c.scaleBy(x: motion.reach, y: motion.reach)
+                c.translateBy(x: -0.52, y: 0)
                 let arm = CGMutablePath()
-                let bend: CGFloat = up ? 0.56 : 0.32
-                let tip: CGFloat = up ? 1.25 : 0.48
-                arm.move(to: pt(0.78,-0.02))
-                arm.addLine(to: pt(1.35,bend))
-                arm.addLine(to: pt(1.82,tip))
-                arm.move(to: pt(1.55, bend + (tip-bend)*0.42))
-                arm.addLine(to: pt(1.55, tip + 0.14))
-                arm.move(to: pt(1.63,bend + (tip-bend)*0.59))
-                arm.addLine(to: pt(1.97, tip-0.34))
-                stroke(arm, max(0.138, 1.4/r), 0x462633)
-                stroke(arm, 0.07, 0xA95A2F)
+                arm.move(to: pt(0.71,0.04))
+                arm.addLine(to: elbow)
+                arm.addLine(to: pt(wrist.x + cos(lower)*0.04, wrist.y + sin(lower)*0.04))
+                arm.move(to: elbow)
+                arm.addLine(to: pt(elbow.x + 0.04, elbow.y + 0.20))
+                stroke(arm, max(0.14, 1.5/r), 0x422132)
+                stroke(arm, 0.077, 0xAD5E36)
+                c.translateBy(x: wrist.x, y: wrist.y)
+                c.rotate(by: lower - .pi / 2 + (up ? motion.swing * 0.66 : 0))
+                mitten()
                 c.restoreGState()
             }
         }
+
+        func mitten() {
+            let p = palette
+            let shape = CGMutablePath()
+            shape.move(to: pt(-0.17,0))
+            shape.addCurve(to: pt(-0.38,0.25), control1: pt(-0.24,0.07), control2: pt(-0.36,0.12))
+            shape.addCurve(to: pt(-0.195,0.235), control1: pt(-0.39,0.39), control2: pt(-0.27,0.37))
+            shape.addCurve(to: pt(0.215,0.32), control1: pt(-0.27,0.685), control2: pt(0.22,0.655))
+            shape.addQuadCurve(to: pt(0.17,0), control: pt(0.23,0.17))
+            shape.closeSubpath()
+            stroke(shape, 0.065, p.dark)
+            fill(shape, [p.wool,p.bright,p.wool,p.dark], -0.29,0.23)
+            let seam = CGMutablePath()
+            seam.move(to: pt(-0.18,0.01))
+            seam.addQuadCurve(to: pt(0.17,0.01), control: pt(0,-0.03))
+            stroke(seam,0.16,p.dark)
+            stroke(seam,0.10,0xFFF1C0)
+            let star = CGMutablePath()
+            for a: CGFloat in [0, .pi / 3, -.pi / 3] {
+                star.move(to: pt(-cos(a)*0.09, 0.285-sin(a)*0.09))
+                star.addLine(to: pt(cos(a)*0.09, 0.285+sin(a)*0.09))
+            }
+            stroke(star, 0.04, 0xFFF7DB)
+        }
+
         func coal(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) {
             sphere(x+0.01, y-0.03, r*1.15, r*1.2, 0x426495, 0.21)
             sphere(x, y, r, r*1.08, 0x162B41)
@@ -170,10 +244,23 @@ enum SculptureArt {
             let p = palette
             let tail = CGMutablePath()
             tail.move(to: pt(-0.5,0))
-            tail.addCurve(to: pt(-1.04,-1.04), control1: pt(-0.84,-0.15), control2: pt(-0.68,-0.83))
+            let breeze = motion.flutter
+            let end = pt(-1.04 - breeze*0.56, -1.04 + breeze*0.61)
+            let control = pt(-0.68 - 0.50*breeze, -0.83 + 0.35*breeze)
+            tail.addCurve(to: end, control1: pt(-0.84,-0.15), control2: control)
             let trim = CGMutablePath()
-            trim.move(to: pt(-1.11,-0.7))
-            trim.addLine(to: pt(-0.81,-0.88))
+            let angle = atan2(end.y - control.y, end.x - control.x)
+            let trimX = end.x - cos(angle) * 0.16
+            let trimY = end.y - sin(angle) * 0.16
+            trim.move(to: pt(trimX + sin(angle)*0.123, trimY - cos(angle)*0.123))
+            trim.addLine(to: pt(trimX - sin(angle)*0.123, trimY + cos(angle)*0.123))
+            let fringe = CGMutablePath()
+            for d: CGFloat in [-0.11, 0, 0.11] {
+                let x = end.x + sin(angle)*d, y = end.y - cos(angle)*d
+                fringe.move(to: pt(x,y))
+                fringe.addLine(to: pt(x + cos(angle)*0.29,y + sin(angle)*0.29))
+            }
+            stroke(fringe,0.069,p.dark)
             let band = CGMutablePath()
             band.move(to: pt(-0.85,0.055))
             band.addQuadCurve(to: pt(0.85,0.055), control: pt(-0.06,-0.27))
@@ -197,7 +284,15 @@ enum SculptureArt {
             if style % 2 == 1 { c.scaleBy(x: -1, y: 1) }
             for sign: CGFloat in [-1, 1] {
                 glow(sign*0.60, -0.16, 0.29, 0.22, 0xFF726D, 0.72)
-                coal(sign*0.355, 0.13, 0.132)
+                if motion.blink {
+                    let x = sign * 0.355
+                    let eye = CGMutablePath()
+                    eye.move(to: pt(x - 0.125,0.105))
+                    eye.addQuadCurve(to: pt(x + 0.125,0.105), control: pt(x,0.255))
+                    stroke(eye,0.088,0x182E49)
+                } else {
+                    coal(sign*0.355, 0.13, 0.132)
+                }
             }
             let smile = CGMutablePath()
             smile.move(to: pt(-0.29,-0.32))
@@ -214,7 +309,10 @@ enum SculptureArt {
             c.restoreGState()
         }
         func hat() {
-            c.rotate(by: style % 2 == 0 ? 0.115 : -0.11)
+            let lift: CGFloat = motion.id == 16 ? 0.21 : motion.id == 17 ? -0.065 : 0
+            c.translateBy(x: 0, y: 0.6 + lift)
+            c.rotate(by: direction * (0.115 + motion.capTilt))
+            c.translateBy(x: 0, y: -0.6)
             let p = palette
             let brim = CGMutablePath()
             brim.move(to: pt(-0.90,0.61))
